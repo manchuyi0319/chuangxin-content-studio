@@ -390,7 +390,7 @@ function pubCard(c) {
     : (isSkip ? `<span class="chip chip-gray">已跳过</span>` : `<span class="chip ${TYPE_CHIP[c.type] || 'chip-blue'}">${esc(TYPE_SHORT[c.type] || '内容')}</span>`);
 
   return `<article class="pub-card ${isPub ? 'published' : ''} ${isSkip ? 'skipped' : ''} ${isFail ? 'failed' : ''}" data-card="${c.id}">
-    <div class="pub-preview">${preview}</div>
+    <div class="pub-preview ${c.type === 'card' ? 'is-card' : ''}">${preview}</div>
     <div class="pub-main">
       <div class="pub-head">
         ${pubMeta}
@@ -677,6 +677,18 @@ function renderSettings() {
       </section>
 
       <section class="set-card">
+        <div class="set-head">${I.spark}<span>AI 视觉生成（可选）</span><span class="set-tag">不填用本地模板</span></div>
+        <div class="set-body">
+          <div class="form-row"><span class="form-label">启用 AI 配图</span><label class="switch"><input type="checkbox" id="set-vis-enabled" ${cfg.visual && cfg.visual.enabled ? 'checked' : ''}><span class="track"></span><span class="sw-label">每期封面由图像模型生成底图，再叠加品牌版式与 AI 标识</span></label></div>
+          <div class="form-row"><span class="form-label">API Base</span><input class="input mono" id="set-vis-base" value="${esc((cfg.visual && cfg.visual.base_url) || '')}" placeholder="https://api.openai.com/v1（兼容 /images/generations）"></div>
+          <div class="form-row"><span class="form-label">模型</span><input class="input" id="set-vis-model" value="${esc((cfg.visual && cfg.visual.model) || '')}" placeholder="gpt-image-1 / doubao-seedream / wanx…"></div>
+          <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="set-vis-key" type="password" value="${esc((cfg.visual && cfg.visual.api_key) || '')}" placeholder="sk-…（只存本机）" autocomplete="off"></div>
+          <div class="form-row"><span class="form-label">出图尺寸</span><input class="input small" id="set-vis-size" value="${esc((cfg.visual && cfg.visual.size) || '1024x1536')}" placeholder="1024x1536"></div>
+          <div class="form-hint">不配置或调用失败时自动回退到本地模板（4 套配色 × 4 种排版轮换）。开启后每期多一次生图调用，按所选服务商计费；画面不出现文字，标题、logo、AI 标识仍由本地叠加。</div>
+        </div>
+      </section>
+
+      <section class="set-card">
         <div class="set-head">${I.shield}<span>开源引擎接入</span><span class="set-tag">三件套 + FFmpeg</span></div>
         <div class="set-body">
           ${engRows}
@@ -884,6 +896,13 @@ async function saveSettings() {
       base_url: val('set-llm-base'),
       model: val('set-llm-model'),
       api_key: val('set-llm-key')
+    },
+    visual: {
+      enabled: chk('set-vis-enabled'),
+      base_url: val('set-vis-base'),
+      model: val('set-vis-model'),
+      api_key: val('set-vis-key'),
+      size: val('set-vis-size') || '1024x1536'
     },
     schedule: { daily_time: val('set-daily-time') || '06:30', poll_minutes: Number(val('set-poll')) || 30 },
     desktop: { autostart: chk('set-autostart'), close_to_tray: chk('set-tray') },

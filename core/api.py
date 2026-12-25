@@ -102,6 +102,10 @@ class Api:
         llm["has_key"] = bool(llm.get("api_key"))
         llm["api_key"] = "********" if llm.get("api_key") else ""
         out["llm"] = llm
+        vis = dict(cfg.get("visual", {}))
+        vis["has_key"] = bool(vis.get("api_key"))
+        vis["api_key"] = "********" if vis.get("api_key") else ""
+        out["visual"] = vis
         return out
 
     def _content_ui(self, row: dict) -> dict:
@@ -447,15 +451,25 @@ class Api:
     def save_settings(self, patch: dict) -> dict:
         patch = dict(patch or {})
         llm = patch.get("llm")
+        cfg_old = cfgmod.load_config()
         if isinstance(llm, dict):
             key = llm.get("api_key")
             if key in ("********", None):
                 llm.pop("api_key", None)
-            cfg_old = cfgmod.load_config()
             if llm.get("enabled") and not (llm.get("api_key") or cfg_old.get("llm", {}).get("api_key")):
                 return {"ok": False, "error": "启用大模型前需要填写 API Key"}
+        vis = patch.get("visual")
+        if isinstance(vis, dict):
+            vkey = vis.get("api_key")
+            if vkey in ("********", None):
+                vis.pop("api_key", None)
+            if vis.get("enabled"):
+                merged = dict(cfg_old.get("visual", {}))
+                merged.update(vis)
+                if not (merged.get("base_url") and merged.get("model") and merged.get("api_key")):
+                    return {"ok": False, "error": "启用 AI 配图前需要填写 Base URL、模型与 API Key"}
         # 只接受已知配置键
-        allowed = {"llm", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
+        allowed = {"llm", "visual", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
         clean = {k: v for k, v in patch.items() if k in allowed}
         old = cfgmod.load_config()
         cfg = cfgmod.merge_and_save(clean)

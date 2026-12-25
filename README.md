@@ -2,7 +2,7 @@
 
 Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动完成 数据回流 → 选题 → 脚本/文案 → 剪辑/成片/图文卡 → 7 项质检 → 上架发布台，人只在应用里做最后一步「复制粘贴发布」**。
 
-> 状态：**v0.2.0 第一版可运行**（本地桌面窗口 + 完整流水线 + 自动更新；三件套已克隆接入，依赖未装时自动走内置兜底）。
+> 状态：**v0.3.0**（v0.2.0 完整桌面版 + 视觉模板轮换 + 可选 AI 配图 / 文案 API + 发布台预览加大）。
 > 许可证：**MIT**。仓库：`https://github.com/manchuyi0319/chuangxin-content-studio`。
 
 ## 直接运行（本机）
@@ -15,7 +15,7 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 
 > 排障：若个别受限桌面 / 管理员令牌下窗口空白，是 WebView2 渲染进程沙箱起不来；`main.py` 已内置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--no-sandbox`（应用只加载自带页面与 127.0.0.1 本地媒体），正常无需手动设置。若仍异常看 `workspace\logs\app.log` 是否出现「界面已加载」。
 
-## 已实现（v0.2.0）
+## 已实现（v0.3.0）
 
 | 页面 | 能做什么 |
 |---|---|
@@ -24,16 +24,18 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 | 选题池 | 每日自动评分选题、业务线均衡选 3 条、候选重掷、采用/丢弃、已产出回溯 |
 | 素材库 | 扫描/添加素材文件夹、视频与图片索引（时长/分辨率/大小）、授权与脱敏开关；未授权/未脱敏的素材会被质检拦截 |
 | 数据复盘 | 待发/已发/播放/点赞/评论/线索汇总、CSV 模板与导入、麦田只读采集入口、一键周报（Markdown 存 `exports/`） |
-| 设置 | 开源引擎状态与目录、大模型（可选，不填走本地模板）、每日调度与开机自启、关闭最小化托盘、自动更新（共享目录/收件箱/选择更新包）、口径与红线 |
+| 设置 | 开源引擎状态与目录、大模型（可选，不填走本地模板）、AI 视觉生成（可选，OpenAI 兼容 `/images/generations`）、每日调度与开机自启、关闭最小化托盘、自动更新（共享目录/收件箱/选择更新包）、口径与红线 |
 
 **流水线**（`core/pipeline.py`）：数据回流 → 选题定稿 → 脚本与三平台文案 → 渲染（切片 `clip` / 主题成片 `theme` / 图文卡 `card`）→ 质检闸门（最多 2 次自动改稿重做）→ 装配发布包。日志与结果落 `runs` 表。
 
 **质检 7 项硬闸门**（`core/qc.py`，无静默放行开关）：AI 标识 · 价格口径（只允许对外公开价，拦截成本价/渠道价/返佣等敏感词及任何未授权价格数字）· 禁用词/承诺（禁包就业月入过万等）· 事实查库（政策 35 条 / 作品 46 部 / 板块 7 个）· 素材授权与脱敏 · 近 30 天同质化 · 平台规格（标题字数、1080×1920、8–90s、图文卡 3 张）。
 
 **渲染**（`core/render.py`）：
-- `clip`：真实素材切片 + 统一叠加层（品牌胶囊、标题卡、AI 生成角标、声明），1080×1920 / 30fps / H.264 / faststart
+- `clip`：真实素材切片 + 统一叠加层（品牌胶囊、标题卡、AI 生成角标、声明），1080×1920 / 30fps / H.264 / faststart；封面自动抽真实画面帧
 - `theme`：5 张品牌图卡（封面 + 3 要点 + 收尾）→ 20s 竖屏成片
 - `card`：小红书 3 张图文卡（1080×1440）
+- **视觉模板**：4 套配色（深海蓝 / 极光青 / 暮光紫 / 晨曦橙）× 4 种排版（左上 / 居中 / 底部大字 / 白卡面板），同一天 3 条按 slot 保证配色不重复、跨天换色；标题自动缩放避免孤字
+- **可选 AI 配图**：设置里填 OpenAI 兼容图像接口后，每期封面先由模型生成底图，再叠加蒙版、标题、LOGO 与 AI 标识；关闭或失败自动回退模板
 
 **开源引擎**（`core/engines.py`，已克隆进 `engine/`，不入库）：AutoClip、MoneyPrinterTurbo、麦田。设置页自动探测：就绪 → 标「开源」并调用；未装依赖 → 标「兜底」走内置实现。详见 `docs/ENGINES.md`。
 
@@ -41,7 +43,7 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 
 ```
 main.py              入口：单实例、pywebview 窗口、托盘、调度、退出/更新协调
-core/                薄引擎（Python）：api / pipeline / render / qc / materials / topics / scripts / packer / metrics / updater / scheduler / media_server / engines / config / db / llm
+core/                薄引擎（Python）：api / pipeline / render / qc / materials / topics / scripts / packer / metrics / updater / scheduler / media_server / engines / config / db / llm / visual
 app/web/             界面静态资源（index.html / app.js / style.css / assets 含 LOGO 衍生图）
 updater/updater_main.py  独立更新器（打包为 updater.exe，仅标准库）
 scripts/             build.py（PyInstaller 打包）· release.py（生成更新 zip + 清单）· dev_server.py（浏览器预览）
@@ -57,7 +59,7 @@ version.json         版本号
 ```powershell
 python scripts/build.py          # → dist\创芯内容台\创芯内容台.exe + updater.exe + _internal\
 python scripts/release.py --notes "更新说明"
-# → dist\releases\创芯内容台-v0.2.0-win64.zip（根含 update.json + files.sha256）
+# → dist\releases\创芯内容台-v0.3.0-win64.zip（根含 update.json + files.sha256）
 python tests/test_updater.py     # 更新闭环：正常包 / 坏包拒绝 / 低版本拒绝 / 缺清单拒绝 / 失败回滚
 ```
 
