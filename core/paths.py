@@ -58,3 +58,22 @@ def config_path() -> Path:
 
 def log_path() -> Path:
     return workspace() / "logs" / "app.log"
+
+
+def append_log(name: str, text: str, max_bytes: int = 1_500_000, keep: int = 3) -> None:
+    """按大小轮转写日志：超过 max_bytes 时把 xxx.log → xxx.log.1 …，最多保留 keep 份。"""
+    import os
+
+    p = workspace() / "logs" / name
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > max_bytes:
+            for i in range(keep - 1, 0, -1):
+                src = p.with_name(p.name + f".{i}")
+                if src.exists():
+                    os.replace(src, p.with_name(p.name + f".{i + 1}"))
+            os.replace(p, p.with_name(p.name + ".1"))
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(text)
+    except Exception:
+        pass

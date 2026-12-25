@@ -49,6 +49,43 @@ def summary() -> dict:
     }
 
 
+def biz_performance(days: int = 30) -> list[dict]:
+    """按业务线汇总内容表现（仅统计能匹配到本地内容的回流数据）。"""
+    start = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    rows = db.q(
+        """SELECT c.biz biz, COUNT(DISTINCT c.id) n, COALESCE(SUM(m.plays),0) plays, COALESCE(SUM(m.likes),0) likes,
+                  COALESCE(SUM(m.comments),0) comments, COALESCE(SUM(m.leads),0) leads
+           FROM contents c JOIN metrics m ON m.content_id=c.id
+           WHERE c.day>=? AND c.biz<>'' GROUP BY c.biz ORDER BY plays DESC, n DESC""",
+        (start,),
+    )
+    for r in rows:
+        n = max(1, int(r["n"] or 0))
+        r["avg_plays"] = round(int(r["plays"] or 0) / n)
+        r["avg_likes"] = round(int(r["likes"] or 0) / n, 1)
+        r["avg_leads"] = round(int(r["leads"] or 0) / n, 1)
+    return rows
+
+
+def insights(days: int = 30) -> dict:
+    """数据闭环洞察：哪条业务线值得多做、哪条该压缩（供看板与题目加权共用）。"""
+    rows = biz_performance(days)
+    total_n = sum(int(r.get("n") or 0) for r in rows)
+    total_plays = sum(int(r.get("plays") or 0) for r in rows)
+    out: dict = {"rows": rows, "total_plays": total_plays, "total_contents": total_n, "best": None, "worst": None, "advice": [], "has_data": total_plays > 0}
+    if not rows or total_plays <= 0 or total_n < 1:
+        return out
+    overall = total_plays / total_n
+    out["overall_avg"] = round(overall)
+    out["best"] = rows[0]
+    out["worst"] = rows[-1]
+    best, worst = out["best"], out["worst"]
+    out["advice"].append(f"优先「{best['biz']}」：近 {days} 天均播 {best['avg_plays']}，整体均播约 {round(overall)}")
+    if worst and worst["biz"] != best["biz"] and float(worst.get("avg_plays") or 0) < overall * 0.6:
+        out["advice"].append(f"压缩「{worst['biz']}」：均播 {worst['avg_plays']}，低于整体 40% 以上；选题评分会自动降权")
+    return out
+
+
 def sources() -> dict:
     """指标数据来源分布：CSV / 麦田账号作品 / 麦田已发作品。"""
     rows = db.q("SELECT COALESCE(source,'csv') src, COUNT(*) n, MAX(collected_at) last FROM metrics GROUP BY COALESCE(source,'csv')")
@@ -179,6 +216,7 @@ def weekly() -> dict:
     for r in rows:
         r["platform"] = pf_names.get(r.get("platform", ""), r.get("platform") or "-")
         r["title"] = r.get("title") or "未关联内容"
+    ins = insights(7)
     data = {
         "produced": produced,
         "published": published,
@@ -188,6 +226,8 @@ def weekly() -> dict:
         "saves": totals.get("saves", 0),
         "leads": totals.get("leads", 0),
         "rows": rows,
+        "biz_rows": biz_performance(7),
+        "advice": ins.get("advice", []),
     }
     p = packer.write_weekly(end, data)
     return {"path": str(p), "text": p.read_text(encoding="utf-8"), "data": data}

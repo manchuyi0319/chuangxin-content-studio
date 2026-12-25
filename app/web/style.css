@@ -677,3 +677,31 @@ details.adv > .form-row.col { margin-top: 8px; }
 @media (max-width: 1080px) {
   .settings-grid { grid-template-columns: 1fr; }
 }
+
+/* ================= v0.5.0：AI 成本护栏 / 发布排期 / 业务线洞察 ================= */
+.chip svg { width: 12px; height: 12px; }
+.chip-blue svg, .chip-orange svg { opacity: .85; }
+.guard-list { display: flex; flex-direction: column; gap: 9px; margin: 10px 0 4px; }
+.guard-row { display: grid; grid-template-columns: 92px 1fr 132px; align-items: center; gap: 10px; }
+.guard-name { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.guard-bar { height: 8px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
+.guard-bar i { display: block; height: 100%; width: 0; background: var(--brand); border-radius: 999px; transition: width .25s; }
+.guard-bar i.warn { background: var(--orange); }
+.guard-bar i.full { background: var(--red); }
+.guard-num { display: flex; align-items: center; gap: 5px; justify-content: flex-end; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.guard-in { width: 62px; height: 28px; padding: 0 6px; text-align: right; }
+.guard-log { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 5px 0; border-bottom: 1px dashed var(--line-soft); min-width: 0; }
+.guard-log:last-child { border-bottom: 0; }
+.guard-log .chip { height: 19px; font-size: 10.5px; flex: none; }
+.guard-log .mini-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.plan-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.plan-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.plan-time { flex: none; width: 96px; height: 32px; padding: 0 6px; }
+.plan-main { flex: 1; min-width: 0; }
+.plan-title { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-main .mini-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.biz-panel { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.biz-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.biz-head b { font-size: 14px; color: var(--ink); }
+.biz-panel .table-card { margin-bottom: 0; }
+.biz-panel .notice-bar { margin-bottom: 0; }

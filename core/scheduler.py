@@ -43,8 +43,12 @@ def _check_metrics(cfg: dict) -> None:
     if db.kv_get("maitian_auto_day") == day:
         return
     from . import maitian
+    from . import paths
 
     if maitian.job_state().get("running"):
+        return
+    # 未打开过登录页（尚无专用浏览器目录）视为从未登录，不自动采集，避免首次启动弹失败提示
+    if not (paths.workspace() / "maitian" / "chrome-profile").exists():
         return
     try:
         st = maitian.status(cfg)

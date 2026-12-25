@@ -4,8 +4,8 @@
   updater.exe --apply <staged目录或zip> --target <安装目录> --rollback-dir <备份目录>
               --exe-name 创芯内容台.exe [--log <日志>] [--dry-run] [--no-restart]
 
-保证：只替换白名单（app/、core/、_internal/、创芯内容台.exe、updater.exe、version.json）；
-      engine/ 与 workspace/ 永不触碰；失败自动回滚。
+保证：只替换白名单（app/、core/、_internal/、engine/、runtime/、创芯内容台.exe、updater.exe、version.json）；
+      workspace/ 永不触碰；更新 engine/ 时保留各机器自己的 config.json 与 data/、devices/；失败自动回滚。
 """
 from __future__ import annotations
 
@@ -22,8 +22,15 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-DIR_WHITELIST = ["app", "core", "_internal"]
+DIR_WHITELIST = ["app", "core", "_internal", "engine", "runtime"]
 FILE_WHITELIST = ["updater.exe", "version.json"]
+# engine/ 下属于「本机」的东西：更新时从旧版复制回新版目录（不随包覆盖）
+ENGINE_PRESERVE = [
+    "engine/maitian/config.json",
+    "engine/maitian/config.json.bak",
+    "engine/maitian/data",
+    "engine/maitian/devices",
+]
 
 
 def log(path: str | None, msg: str) -> None:
@@ -128,9 +135,9 @@ def apply_update(staged: Path, meta: dict, target: Path, rollback_root: Path, ex
     files = list(dict.fromkeys(files))
     if not dirs and not files:
         raise RuntimeError("更新包内没有可替换的白名单内容")
-    # 安全：绝不处理 engine / workspace
+    # 安全：绝不处理 workspace
     for d in dirs:
-        if d in ("engine", "workspace"):
+        if d == "workspace":
             raise RuntimeError(f"禁止替换目录：{d}")
 
     if dry_run:
@@ -173,7 +180,32 @@ def apply_update(staged: Path, meta: dict, target: Path, rollback_root: Path, ex
             shutil.copy2(staged / f, tmpf)
             os.replace(tmpf, dst)
             copied.append(f)
-        log(log_path, f"已覆盖：{copied}")
+        # 2.5) engine/ 更新后，把旧版里的本机配置与采集数据复制回新版目录（备份目录保持完整便于回滚）
+        preserved: list[str] = []
+        if "engine" in dirs:
+            for rel in ENGINE_PRESERVE:
+                srcp = backup / rel
+                if not srcp.exists():
+                    continue
+                dstp = target / rel
+                try:
+                    dstp.parent.mkdir(parents=True, exist_ok=True)
+                    if srcp.is_dir():
+                        if dstp.exists():
+                            shutil.rmtree(dstp)
+                        shutil.copytree(srcp, dstp)
+                    else:
+                        shutil.copy2(srcp, dstp)
+                    preserved.append(rel)
+                except Exception as e:  # noqa: BLE001
+                    log(log_path, f"保留 {rel} 失败：{e}")
+        if preserved:
+            manifest["preserved"] = preserved
+            try:
+                (backup / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        log(log_path, f"已覆盖：{copied}" + (f"；保留本机配置/数据：{preserved}" if preserved else ""))
 
         # 3) 写状态
         state_path = target / "workspace" / "updates" / "state.json"

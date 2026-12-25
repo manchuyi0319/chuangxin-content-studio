@@ -182,10 +182,15 @@ def _extract_image_value(data, response_path: str = ""):
     return None
 
 
-def generate(cfg: dict, prompt: str, out_png: Path, size: str | None = None, timeout: int | None = None) -> bool:
+def generate(cfg: dict, prompt: str, out_png: Path, size: str | None = None, timeout: int | None = None, content_id: int = 0) -> bool:
     """调用图像生成接口把图片保存到 out_png；兼容 b64_json / url / data-uri 与自定义解析路径。"""
     c = image_cfg(cfg)
     if not (c.get("enabled") and c.get("base_url") and c.get("api_key")):
+        return False
+    from . import aiguard
+
+    allowed_ok, _why = aiguard.allowed(cfg, "image")
+    if not allowed_ok:
         return False
     base = str(c.get("base_url") or "").rstrip("/")
     path = str(c.get("path") or "/images/generations")
@@ -215,28 +220,36 @@ def generate(cfg: dict, prompt: str, out_png: Path, size: str | None = None, tim
         except Exception:
             pass
     to = int(timeout or c.get("timeout") or 150)
+    last_err = ""
     for body in attempts:
         status, raw = _http(url, "POST", headers, json.dumps(body), timeout=to)
         if status >= 400:
+            last_err = f"HTTP {status}"
             continue
         data = _json_or_text(raw)
         val = _extract_image_value(data, c.get("response_path") or "")
         if not val:
+            last_err = "响应里未解析到图片"
             continue
         try:
             if isinstance(val, str) and val.startswith("http"):
-                ok, _ = _download(val, None, out_png, timeout=to)
+                ok, msg = _download(val, None, out_png, timeout=to)
                 if ok:
+                    aiguard.record("image", provider, c.get("model") or "", 1, content_id, True)
                     return True
+                last_err = msg
             elif isinstance(val, str):
                 if val.startswith("data:") and "," in val:
                     val = val.split(",", 1)[1]
                 out_png.parent.mkdir(parents=True, exist_ok=True)
                 out_png.write_bytes(base64.b64decode(val))
                 if out_png.exists() and out_png.stat().st_size > 512:
+                    aiguard.record("image", provider, c.get("model") or "", 1, content_id, True)
                     return True
-        except Exception:
+        except Exception as e:  # noqa: BLE001
+            last_err = f"{type(e).__name__}: {e}"
             continue
+    aiguard.record("image", provider, c.get("model") or "", 1, content_id, False, last_err or "生成失败")
     return False
 
 
@@ -527,11 +540,16 @@ def _video_custom(c: dict, prompt: str, out_mp4: Path, ratio: str, duration: int
 
 
 def generate_video(cfg: dict, prompt: str, out_mp4: Path, ratio: str | None = None, duration: int | None = None,
-                   timeout: int | None = None, progress=None) -> tuple[bool, str]:
+                   timeout: int | None = None, progress=None, content_id: int = 0) -> tuple[bool, str]:
     """调用视频生成接口把 mp4 保存到 out_mp4。返回 (ok, 说明)。"""
     c = video_cfg(cfg)
     if not video_enabled(cfg):
         return False, "未配置视频生成"
+    from . import aiguard
+
+    allowed_ok, why = aiguard.allowed(cfg, "video")
+    if not allowed_ok:
+        return False, why
     ratio = ratio or str(c.get("ratio") or "9:16")
     try:
         dur = int(duration or c.get("duration") or 5)
@@ -540,15 +558,20 @@ def generate_video(cfg: dict, prompt: str, out_mp4: Path, ratio: str | None = No
     dur = max(2, min(20, dur))
     to = int(timeout or c.get("timeout") or 600)
     prov = str(c.get("provider") or "custom")
+    ok, msg = False, ""
     try:
         if prov == "ark":
-            return _video_ark(c, prompt, out_mp4, ratio, dur, to, progress)
-        if prov == "kling":
-            return _video_kling(c, prompt, out_mp4, ratio, dur, to, progress)
-        if prov == "minimax":
-            return _video_minimax(c, prompt, out_mp4, ratio, dur, to, progress)
-        if prov == "openai":
-            return _video_openai(c, prompt, out_mp4, ratio, dur, to, progress)
-        return _video_custom(c, prompt, out_mp4, ratio, dur, to, progress)
+            ok, msg = _video_ark(c, prompt, out_mp4, ratio, dur, to, progress)
+        elif prov == "kling":
+            ok, msg = _video_kling(c, prompt, out_mp4, ratio, dur, to, progress)
+        elif prov == "minimax":
+            ok, msg = _video_minimax(c, prompt, out_mp4, ratio, dur, to, progress)
+        elif prov == "openai":
+            ok, msg = _video_openai(c, prompt, out_mp4, ratio, dur, to, progress)
+        else:
+            ok, msg = _video_custom(c, prompt, out_mp4, ratio, dur, to, progress)
     except Exception as e:  # noqa: BLE001
-        return False, f"{type(e).__name__}: {e}"
+        ok, msg = False, f"{type(e).__name__}: {e}"
+    ok = bool(ok and out_mp4.exists() and out_mp4.stat().st_size > 1024)
+    aiguard.record("video", prov, c.get("model") or "", 1, content_id, ok, "" if ok else f"{dur}s {msg}"[:160])
+    return ok, msg

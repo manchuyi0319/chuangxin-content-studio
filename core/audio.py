@@ -207,16 +207,56 @@ def tts_enabled(cfg: dict | None) -> bool:
     return bool(t.get("enabled") and t.get("base_url") and t.get("api_key"))
 
 
-def synth_voice(cfg: dict, text: str, out_mp3: Path, timeout: int = 180) -> bool:
-    """调用 OpenAI 兼容的 /audio/speech 合成旁白；失败返回 False。"""
+def _clean_text(text: str) -> str:
+    t = re.sub(r"[#*`「」『』]", "", str(text or ""))
+    return re.sub(r"\s+", "", t).strip()
+
+
+def script_lines(script: str) -> dict:
+    """把镜头脚本拆成旁白句：钩子 / 三个要点 / 收尾（去时间码与标签）。"""
+    out = {"hook": "", "points": ["", "", ""], "cta": ""}
+    pi = 0
+    for raw in str(script or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("【"):
+            continue
+        line = re.sub(r"^\d+\s*[–\-—]\s*\d+\s*s\s*", "", line)
+        label = ""
+        for pref in ("钩子：", "钩子:", "要点①：", "要点①:", "要点②：", "要点②:", "要点③：", "要点③:", "收尾：", "收尾:"):
+            if line.startswith(pref):
+                label, line = pref.rstrip(":："), line[len(pref):]
+                break
+        text = line.strip().rstrip("。；;")
+        if not text:
+            continue
+        if label == "钩子":
+            out["hook"] = text
+        elif label.startswith("要点"):
+            if pi < 3:
+                out["points"][pi] = text
+            pi += 1
+        elif label == "收尾":
+            out["cta"] = text
+    return out
+
+
+def synth_voice(cfg: dict, text: str, out_mp3: Path, timeout: int = 180, content_id: int = 0) -> bool:
+    """调用 OpenAI 兼容的 /audio/speech 合成一句旁白；失败返回 False。受 AI 成本护栏约束。"""
     t = (cfg or {}).get("tts", {}) or {}
-    if not tts_enabled(cfg) or not str(text or "").strip():
+    text = _clean_text(text)
+    if not tts_enabled(cfg) or not text:
         return False
+    from . import aiguard
+
+    ok_allow, _why = aiguard.allowed(cfg, "tts")
+    if not ok_allow:
+        return False
+    model = t.get("model") or "tts-1"
     base = str(t.get("base_url") or "").rstrip("/")
     path = str(t.get("path") or "/audio/speech")
     url = base if base.endswith("/audio/speech") or "/audio/" in base else base + (path if path.startswith("/") else "/" + path)
     body = {
-        "model": t.get("model") or "tts-1",
+        "model": model,
         "input": str(text),
         "voice": t.get("voice") or "alloy",
         "response_format": "mp3",
@@ -234,23 +274,23 @@ def synth_voice(cfg: dict, text: str, out_mp3: Path, timeout: int = 180) -> bool
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
-        if not raw or len(raw) < 512:
-            return False
-        out_mp3.parent.mkdir(parents=True, exist_ok=True)
-        out_mp3.write_bytes(raw)
-        return True
-    except Exception:
+        ok = bool(raw and len(raw) >= 512)
+        if ok:
+            out_mp3.parent.mkdir(parents=True, exist_ok=True)
+            out_mp3.write_bytes(raw)
+        aiguard.record("tts", "tts", model, 1, content_id, ok, "" if ok else "返回音频过短")
+        return ok
+    except Exception as e:  # noqa: BLE001
+        aiguard.record("tts", "tts", model, 1, content_id, False, f"{type(e).__name__}: {e}"[:160])
         return False
 
 
-def prepare_voice(cfg: dict, content: dict, out_dir: Path) -> dict:
-    """尝试生成旁白；未配置/失败时 path 为 None。"""
-    text = narration_text(content.get("script") or "")
-    info = {"path": None, "duration": 0.0, "text": text, "ok": False}
-    if not text:
+def synthesize_line(cfg: dict, text: str, out_mp3: Path, content_id: int = 0) -> dict:
+    """合成单句旁白并测出时长；未启用/失败/超限时 path=None。"""
+    info = {"path": None, "duration": 0.0, "text": _clean_text(text), "ok": False}
+    if not info["text"] or not tts_enabled(cfg):
         return info
-    out_mp3 = out_dir / "voice.mp3"
-    if not synth_voice(cfg, text, out_mp3):
+    if not synth_voice(cfg, info["text"], out_mp3, content_id=content_id):
         return info
     info["path"] = str(out_mp3)
     info["ok"] = True
@@ -264,8 +304,64 @@ def prepare_voice(cfg: dict, content: dict, out_dir: Path) -> dict:
     return info
 
 
-def mix_voice_and_bgm(voice_path: str, bgm_wav: Path, out_dir: Path, total: float) -> Path:
-    """把旁白与配乐混成最终音轨（配乐压低，旁白略延迟进入）。失败返回 bgm_wav。"""
+def prepare_voice(cfg: dict, content: dict, out_dir: Path) -> dict:
+    """（整段旁白，兼容旧调用）尝试生成旁白；未配置/失败时 path 为 None。"""
+    text = narration_text(content.get("script") or "")
+    info = {"path": None, "duration": 0.0, "text": text, "ok": False}
+    if not text:
+        return info
+    out_mp3 = out_dir / "voice.mp3"
+    if not synth_voice(cfg, text, out_mp3, content_id=int(content.get("id") or 0)):
+        return info
+    info["path"] = str(out_mp3)
+    info["ok"] = True
+    try:
+        from . import engines
+
+        p = engines.probe(str(out_mp3))
+        info["duration"] = float(p.get("duration") or 0)
+    except Exception:
+        info["duration"] = 0.0
+    return info
+
+
+def build_voice_track(slots: list[dict], out_dir: Path) -> Path | None:
+    """按每页时长把逐句旁白排成一条完整音轨（每句延后 320ms 起读，空页自动补静音）。
+
+    slots: [{"path": mp3 或 "", "dur": 该页停留秒数}, ...]；返回 m4a 路径；无任何旁白时返回 None。
+    """
+    has_voice = any(s.get("path") and Path(str(s.get("path"))).exists() for s in slots)
+    if not has_voice or not slots:
+        return None
+    from . import engines
+
+    ff = engines.ffmpeg_bin()
+    out = out_dir / "voice_track.m4a"
+    args = [ff, "-y", "-hide_banner", "-loglevel", "error"]
+    fc = ""
+    labels = ""
+    idx = 0
+    for i, s in enumerate(slots):
+        dur = max(0.4, float(s.get("dur") or 0.0))
+        vp = str(s.get("path") or "")
+        if vp and Path(vp).exists():
+            args += ["-i", vp]
+            fc += f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=320|320,apad,atrim=0:{dur:.3f}[a{i}];"
+        else:
+            args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=44100:cl=stereo"]
+            fc += f"[{idx}:a]atrim=0:{dur:.3f}[a{i}];"
+        labels += f"[a{i}]"
+        idx += 1
+    fc += f"{labels}concat=n={len(slots)}:v=0:a=1[a]"
+    args += ["-filter_complex", fc, "-map", "[a]", "-c:a", "aac", "-b:a", "160k", str(out)]
+    rc, _log = engines.run(args, timeout=300)
+    if rc == 0 and out.exists() and out.stat().st_size > 2000:
+        return out
+    return None
+
+
+def mix_voice_and_bgm(voice_path: str, bgm_wav: Path, out_dir: Path, total: float, delay_ms: int = 350) -> Path:
+    """把旁白与配乐混成最终音轨（配乐压低，旁白可整体延后 delay_ms；delay_ms=0 表示旁白已逐句对齐）。失败返回 bgm_wav。"""
     if not voice_path or not Path(voice_path).exists():
         return bgm_wav
     out = out_dir / "audio.m4a"
@@ -273,10 +369,14 @@ def mix_voice_and_bgm(voice_path: str, bgm_wav: Path, out_dir: Path, total: floa
         from . import engines
 
         ff = engines.ffmpeg_bin()
+        vo = "[1:a]aresample=44100,volume=1.18"
+        if delay_ms and int(delay_ms) > 0:
+            vo += f",adelay={int(delay_ms)}|{int(delay_ms)}"
+        vo += "[vo];"
         fc = (
             f"[0:a]volume=0.40[bg];"
-            f"[1:a]aresample=44100,adelay=350|350,volume=1.18[vo];"
-            f"[bg][vo]amix=inputs=2:duration=first:normalize=0,"
+            + vo
+            + "[bg][vo]amix=inputs=2:duration=first:normalize=0,"
             f"afade=t=out:st={max(0.1, total - 1.0):.2f}:d=1.0[a]"
         )
         rc, log = engines.run(
@@ -289,3 +389,29 @@ def mix_voice_and_bgm(voice_path: str, bgm_wav: Path, out_dir: Path, total: floa
     except Exception:
         pass
     return bgm_wav
+
+
+def fmt_srt_time(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    ms = int(round(sec * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(path: Path, cues: list[tuple[float, float, str]]) -> Path | None:
+    """写 SRT 字幕（cues: [(起, 止, 文本), ...]），失败返回 None。"""
+    try:
+        lines: list[str] = []
+        for i, (a, b, text) in enumerate(cues, 1):
+            if not str(text or "").strip() or b <= a:
+                continue
+            lines += [str(i), f"{fmt_srt_time(a)} --> {fmt_srt_time(b)}", str(text).strip(), ""]
+        if not lines:
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+    except Exception:
+        return None

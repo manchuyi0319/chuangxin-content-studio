@@ -131,12 +131,7 @@ def run() -> int:
     from core import scheduler
 
     def _log(msg: str) -> None:
-        try:
-            lp = paths.workspace() / "logs" / "app.log"
-            with open(lp, "a", encoding="utf-8") as f:
-                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-        except Exception:
-            pass
+        paths.append_log("app.log", f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
 
     _log(f"启动 {APP_NAME} v{__version__} (frozen={paths.is_frozen()})")
     api = api_mod.Api()

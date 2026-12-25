@@ -15,8 +15,26 @@ data/
 *.log
 *.bak
 
-# 外部引擎与第三方二进制（按安装说明放到 engine/，不入库）
-engine/
+# 外部引擎与第三方二进制
+# 麦田（只读采集）源码随仓库交付，保证 clone 即可用：
+#   src/ + plugin/（内置发布助手）+ scripts/ + package.json + config.example.json + LICENSE + README.md
+engine/*
+!engine/maitian/
+engine/maitian/*
+!engine/maitian/src/
+!engine/maitian/scripts/
+!engine/maitian/plugin/
+!engine/maitian/package.json
+!engine/maitian/config.example.json
+!engine/maitian/LICENSE
+!engine/maitian/README.md
+# 麦田本机配置与采集数据不入库（首次启动自动生成）
+engine/maitian/config.json
+engine/maitian/config.json.bak
+engine/maitian/data/
+engine/maitian/devices/
+# Node 便携运行时（scripts/fetch_runtime.py 下载，随发布包分发，不进 git）
+runtime/
 _internal/
 dist/
 build/
@@ -70,3 +88,4 @@ desktop.ini
 !docs/**/*.png
 !app/web/assets/*.png
 !app/web/assets/*.ico
+!engine/maitian/plugin/icons/*.png

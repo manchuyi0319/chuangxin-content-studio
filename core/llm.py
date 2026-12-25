@@ -9,10 +9,16 @@ def chat(cfg: dict, system: str, user: str, timeout: int | None = None) -> str |
     llm = cfg.get("llm", {})
     if not llm.get("enabled") or not llm.get("api_key"):
         return None
+    from . import aiguard
+
+    allowed_ok, _why = aiguard.allowed(cfg, "llm")
+    if not allowed_ok:
+        return None
+    model = llm.get("model") or "deepseek-chat"
     base = (llm.get("base_url") or "https://api.deepseek.com/v1").rstrip("/")
     url = base + "/chat/completions"
     payload = {
-        "model": llm.get("model") or "deepseek-chat",
+        "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "temperature": 0.6,
     }
@@ -24,8 +30,10 @@ def chat(cfg: dict, system: str, user: str, timeout: int | None = None) -> str |
     try:
         with urllib.request.urlopen(req, timeout=timeout or llm.get("timeout") or 60) as r:
             data = json.loads(r.read().decode("utf-8"))
+        aiguard.record("llm", "llm", model, 1, 0, True)
         return data["choices"][0]["message"]["content"]
-    except Exception:
+    except Exception as e:  # noqa: BLE001
+        aiguard.record("llm", "llm", model, 1, 0, False, f"{type(e).__name__}: {e}")
         return None
 
 

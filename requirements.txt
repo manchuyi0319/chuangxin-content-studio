@@ -1,0 +1,6 @@
+# 创芯内容台 · Python 依赖（开发态 / 重新打包用；同事直接用发布包无需安装）
+pywebview>=6.2
+pystray>=0.19
+Pillow>=10.0
+imageio-ffmpeg>=0.6
+pyinstaller>=6.0

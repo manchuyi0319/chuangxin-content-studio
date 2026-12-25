@@ -16,8 +16,20 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXCLUDE_DIRS = {"workspace", "engine", "dist", "build", "downloads", "backups", "__pycache__", ".git"}
+EXCLUDE_DIRS = {"workspace", "dist", "build", "downloads", "backups", "__pycache__", ".git"}
 EXCLUDE_FILES = {".app.lock"}
+# 包内包含 engine/（麦田源码+发布助手）与 runtime/（便携 Node）→ 同事解压即用；
+# 但本机配置 / 采集数据 / 浏览器配置永不进包（各自机器首次启动自动生成）。
+EXCLUDE_REL_PREFIX = (
+    "engine/maitian/config.json",
+    "engine/maitian/config.json.bak",
+    "engine/maitian/data/",
+    "engine/maitian/devices/",
+    "engine/maitian/docs/",
+    "engine/maitian/examples/",
+    "engine/maitian/tests/",
+    "engine/maitian/skills/",
+)
 
 
 def sha256(path: Path) -> str:
@@ -35,6 +47,9 @@ def collect(src: Path) -> list[Path]:
             continue
         rel = p.relative_to(src)
         if any(part in EXCLUDE_DIRS for part in rel.parts[:-1]):
+            continue
+        rel_posix = rel.as_posix()
+        if any(rel_posix == pref or rel_posix.startswith(pref) for pref in EXCLUDE_REL_PREFIX):
             continue
         if rel.name in EXCLUDE_FILES or rel.suffix in (".pyc", ".pyo"):
             continue

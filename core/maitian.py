@@ -107,32 +107,50 @@ def dir_of(cfg: dict | None = None) -> Path:
     return cands[0] if cands else (paths.app_root() / "engine" / "maitian")
 
 
-def _node() -> str:
-    return shutil.which("node") or ""
+def _node(cfg: dict | None = None) -> str:
+    """Node 运行时：优先随程序内置的 runtime/node（免安装），其次系统 PATH。"""
+    return engines.node_bin(cfg)
 
 
-def _node_version() -> str:
-    node = _node()
+def _node_version(cfg: dict | None = None) -> str:
+    node = _node(cfg)
     if not node:
         return ""
-    rc, out = engines.run([node, "-v"], timeout=10)
-    return out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+    return engines.node_version(node)
+
+
+def _browser_candidates() -> list[tuple[str, str]]:
+    """专用浏览器候选：Chrome 优先，其次 Edge（同为 Chromium，支持同一调试端口协议）。"""
+    out: list[tuple[str, str]] = []
+    bases = [os.environ.get(e) for e in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+    bases = [Path(b) for b in bases if b] + [Path(r"C:\Program Files")]
+    for base in bases:
+        out.append(("Chrome", str(base / "Google" / "Chrome" / "Application" / "chrome.exe")))
+        out.append(("Edge", str(base / "Microsoft" / "Edge" / "Application" / "msedge.exe")))
+    for name, cmd in (("Chrome", "chrome"), ("Chrome", "google-chrome"), ("Chrome", "chromium"), ("Edge", "msedge")):
+        w = shutil.which(cmd)
+        if w:
+            out.append((name, w))
+    return out
+
+
+def _chrome_info() -> tuple[str, str]:
+    """返回 (浏览器可执行文件路径, 浏览器类型 Chrome/Edge)。"""
+    seen: set[str] = set()
+    for kind, p in _browser_candidates():
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            if Path(p).exists():
+                return p, kind
+        except Exception:
+            continue
+    return "", ""
 
 
 def _chrome() -> str:
-    cands = []
-    for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
-        base = os.environ.get(env)
-        if base:
-            cands.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    for c in cands:
-        if c.exists():
-            return str(c)
-    for name in ("chrome", "google-chrome", "chromium"):
-        w = shutil.which(name)
-        if w:
-            return w
-    return ""
+    return _chrome_info()[0]
 
 
 def _hub_env(d: Path) -> dict:
@@ -163,14 +181,16 @@ def status(cfg: dict | None = None) -> dict:
     cfg = cfg or cfgmod.load_config()
     d = dir_of(cfg)
     dbp = _db_path(d)
-    node = _node()
-    chrome = _chrome()
+    node = _node(cfg)
+    chrome, chrome_kind = _chrome_info()
     info: dict = {
         "dir": _norm_dir(d),
         "cloned": (d / "src" / "hub.mjs").exists(),
         "node": node,
-        "node_version": _node_version(),
+        "node_version": _node_version(cfg),
+        "node_bundled": engines.node_is_bundled(node),
         "chrome": chrome,
+        "chrome_kind": chrome_kind,
         "initialized": (d / "config.json").exists(),
         "db_exists": dbp.exists(),
         "db_path": _norm_dir(dbp),
@@ -245,6 +265,23 @@ def status(cfg: dict | None = None) -> dict:
 
 # ------------------------------ 配置初始化 / 命令执行 ------------------------------
 
+def ensure_setup(cfg: dict | None = None) -> dict:
+    """首次启动自动就绪：有麦田源码但没 config.json 时自动生成只读采集配置，并切到内置发布助手。
+
+    让同事拿到程序即可用，不需要先手点「初始化麦田配置」。已存在配置时只做插件模式补丁。
+    """
+    cfg = cfg or cfgmod.load_config()
+    d = dir_of(cfg)
+    if not (d / "src" / "hub.mjs").exists():
+        return {"ok": False, "skipped": True, "reason": "缺少 engine/maitian"}
+    if not (d / "config.json").exists():
+        res = init_config(cfg, force=False)
+        res["created"] = bool(res.get("ok"))
+        return res
+    patched = _patch_config_plugin(d)
+    return {"ok": True, "already": True, "patched": patched, "created": False}
+
+
 def init_config(cfg: dict | None = None, force: bool = False) -> dict:
     """生成一份适合本应用（只读采集、不开自动发布、不配外站）的麦田 config.json。"""
     cfg = cfg or cfgmod.load_config()
@@ -304,7 +341,7 @@ def init_config(cfg: dict | None = None, force: bool = False) -> dict:
 
 def _preflight(cfg: dict) -> tuple[Path, str, str] | None:
     d = dir_of(cfg)
-    node = _node()
+    node = _node(cfg)
     if not (d / "src" / "hub.mjs").exists():
         return None
     if not node:
@@ -312,20 +349,31 @@ def _preflight(cfg: dict) -> tuple[Path, str, str] | None:
     return d, node, ""
 
 
+def _err_brief(text: str, limit: int = 240) -> str:
+    """把 Node / CLI 的堆栈输出压成一行可读错误（优先 Error / 未登录 等关键行）。"""
+    lines = [l.strip() for l in str(text or "").splitlines() if l.strip()]
+    for l in lines:
+        if re.search(r"(Error|ERR_|错误|失败|未找到|未登录|过期)", l):
+            return l[:limit]
+    return (lines[-1] if lines else "")[:limit] or "未知错误"
+
+
 def run_hub(cfg: dict, args: list[str], timeout: int = 600) -> dict:
     cfg = cfg or cfgmod.load_config()
     d = dir_of(cfg)
-    node = _node()
+    node = _node(cfg)
     if not (d / "src" / "hub.mjs").exists():
         return {"ok": False, "error": f"找不到麦田源码目录：{d}（需要把 engine/maitian 放到程序目录下）"}
     if not node:
-        return {"ok": False, "error": "未检测到 Node.js（麦田需要 Node ≥ 22.5；装好后重启应用）"}
+        return {"ok": False, "error": "未检测到 Node 运行时（程序自带 runtime/node 缺失，或未安装 Node ≥ 22.5）"}
     if not (d / "config.json").exists():
-        return {"ok": False, "error": "麦田尚未初始化：请在「账号与数据源」点「初始化麦田配置」"}
+        auto = ensure_setup(cfg)
+        if not auto.get("ok"):
+            return {"ok": False, "error": "麦田尚未初始化：请在「账号与数据源」点「初始化麦田配置」"}
     rc, out = engines.run([node, "src/hub.mjs", *args], timeout=timeout, cwd=str(d), env=_hub_env(d))
     tail = out.strip()[-1200:]
     ok = rc == 0
-    return {"ok": ok, "rc": rc, "output": tail, "error": "" if ok else (tail[-600:] or f"退出码 {rc}")}
+    return {"ok": ok, "rc": rc, "output": tail, "error": "" if ok else (_err_brief(out) or f"退出码 {rc}")}
 
 
 def doctor(cfg: dict, only: str = "") -> dict:
@@ -371,7 +419,7 @@ def collect_async(cfg: dict | None = None, trigger: str = "manual") -> dict:
         try:
             pre = _preflight(cfg)
             if not pre:
-                raise RuntimeError("麦田未就绪：缺少 engine/maitian 源码或 Node.js")
+                raise RuntimeError("麦田未就绪：缺少 engine/maitian 源码或 Node 运行时")
             d, node, _ = pre
             if not (d / "config.json").exists():
                 raise RuntimeError("麦田尚未初始化配置")
@@ -385,7 +433,7 @@ def collect_async(cfg: dict | None = None, trigger: str = "manual") -> dict:
             imp = import_metrics(cfg)
             steps.append({"name": "入库", "ok": imp.get("ok"), "output": json.dumps({k: imp.get(k) for k in ("account_rows", "episode_rows", "matched", "error") if imp.get(k) is not None}, ensure_ascii=False)})
             ok_any = bool(r1.get("ok") or r2.get("ok") or imp.get("ok"))
-            err_parts = [s["name"] + "：" + (s.get("output") or "")[-200:] for s in steps if not s["ok"]]
+            err_parts = [s["name"] + "：" + _err_brief(s.get("output") or "") for s in steps if not s["ok"]]
             result = {"ok": ok_any and imp.get("ok", False), "steps": steps, "import": imp, "error": "；".join(err_parts)[-500:] if not (r1.get("ok") and r2.get("ok")) else ""}
             _set_job(result=result, error="" if result["ok"] else result["error"], message="采集完成" if result["ok"] else "采集完成（部分平台失败）", finished_at=db.now(), running=False)
             db.kv_set("maitian_last_collect", db.now())

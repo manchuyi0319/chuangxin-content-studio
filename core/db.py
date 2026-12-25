@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS contents (
   qc_attempts INTEGER DEFAULT 0,
   published_at TEXT DEFAULT '',
   publish_url TEXT DEFAULT '',
+  plan_time TEXT DEFAULT '',          -- 发布排期时间 HH:MM（发布排期清单用）
   error TEXT DEFAULT '',
   created_at TEXT,
   updated_at TEXT,
@@ -98,6 +99,18 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TEXT,
   finished_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,               -- llm / image / video / tts
+  provider TEXT DEFAULT '',
+  model TEXT DEFAULT '',
+  units REAL DEFAULT 1,
+  content_id INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'ok',         -- ok / failed
+  note TEXT DEFAULT '',
+  created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -136,6 +149,13 @@ def init_db() -> None:
         if "external_id" not in cols:
             c.execute("ALTER TABLE metrics ADD COLUMN external_id TEXT DEFAULT ''")
         c.execute("CREATE INDEX IF NOT EXISTS idx_metrics_source ON metrics(source, external_id)")
+    except Exception:
+        pass
+    # 老库补列（内容排期时间）
+    try:
+        ccols = {r[1] for r in c.execute("PRAGMA table_info(contents)").fetchall()}
+        if "plan_time" not in ccols:
+            c.execute("ALTER TABLE contents ADD COLUMN plan_time TEXT DEFAULT ''")
     except Exception:
         pass
     c.commit()

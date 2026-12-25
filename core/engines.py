@@ -72,6 +72,34 @@ def probe(path: str) -> dict:
     return info
 
 
+def node_bin(cfg: dict | None = None) -> str:
+    """Node 运行时：配置 engines.node → 随程序内置的 runtime/node/node.exe → 系统 PATH。"""
+    if cfg:
+        p = (cfg.get("engines", {}) or {}).get("node") or ""
+        if p and Path(p).exists():
+            return p
+    for cand in (paths.app_root() / "runtime" / "node" / "node.exe", paths.app_root() / "runtime" / "node" / "node"):
+        if cand.exists():
+            return str(cand)
+    return shutil.which("node") or ""
+
+
+def node_version(bin_path: str = "") -> str:
+    p = bin_path or node_bin()
+    if not p:
+        return ""
+    rc, out = run([p, "-v"], timeout=10)
+    return out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+
+
+def node_is_bundled(bin_path: str = "") -> bool:
+    p = bin_path or node_bin()
+    try:
+        return bool(p) and (paths.app_root() / "runtime" / "node").resolve() in Path(p).resolve().parents
+    except Exception:
+        return False
+
+
 def _venv_python(engine_dir: Path) -> str | None:
     for name in (".venv", "venv"):
         for exe in ("Scripts/python.exe", "bin/python"):
@@ -139,8 +167,17 @@ def engine_status(cfg: dict) -> list[dict]:
     # 麦田（只读数据）
     mt_dir = Path(eng.get("maitian") or (root / "maitian"))
     mt_cfg = mt_dir / "config.json"
-    mt_node = shutil.which("node")
-    mt_ready = bool(mt_cfg.exists() and mt_node)
+    mt_node = node_bin(cfg)
+    mt_plugin = (mt_dir / "plugin" / "lib" / "publish.js").exists()
+    mt_ready = bool((mt_dir / "src" / "hub.mjs").exists() and mt_cfg.exists() and mt_node)
+    if mt_ready:
+        mt_note = "已接入 · 只读采集数据" + (" · 发布助手已内置" if mt_plugin else "")
+    elif not (mt_dir / "src" / "hub.mjs").exists():
+        mt_note = "未找到 engine/maitian（当前用 CSV 导入兜底）"
+    elif not mt_node:
+        mt_note = "缺少 Node 运行时（当前用 CSV 导入兜底）"
+    else:
+        mt_note = "源码就绪 · 首次启动会自动生成配置（当前用 CSV 导入兜底）"
     out.append(
         {
             "key": "maitian",
@@ -148,7 +185,7 @@ def engine_status(cfg: dict) -> list[dict]:
             "path": str(mt_dir).replace("\\", "/"),
             "cloned": (mt_dir / "src" / "hub.mjs").exists(),
             "ready": mt_ready,
-            "note": ("已接入 · 只读采集数据" if mt_ready else "源码已就绪 · 未初始化 config.json（当前用 CSV 导入兜底）"),
+            "note": mt_note,
             "mode": "开源" if mt_ready else "兜底",
             "repo": "github.com/CzzzzzzJ/mdldm-maitian",
         }
@@ -201,7 +238,8 @@ def mpt_generate(cfg: dict, subject: str, out_dir: str, timeout: int = 1800) -> 
 def maitian_run_metrics(cfg: dict, timeout: int = 600) -> dict:
     """调用麦田 `metrics` 做只读采数（只采集，不发布）。"""
     st = engine_map(cfg).get("maitian", {})
-    if not st.get("ready"):
-        return {"ok": False, "error": "麦田未就绪：缺少 engine/maitian/config.json 或 Node"}
-    rc, out = run(["node", "src/hub.mjs", "metrics"], timeout=timeout, cwd=st["path"])
+    node = node_bin(cfg)
+    if not st.get("ready") or not node:
+        return {"ok": False, "error": "麦田未就绪：缺少 engine/maitian 或 Node 运行时"}
+    rc, out = run([node, "src/hub.mjs", "metrics"], timeout=timeout, cwd=st["path"])
     return {"ok": rc == 0, "error": "" if rc == 0 else out[-600:], "raw": out[-1500:]}

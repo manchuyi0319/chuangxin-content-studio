@@ -42,6 +42,33 @@ def _llm_extra(cfg: dict) -> list[dict]:
     return out
 
 
+def biz_weights() -> dict[str, float]:
+    """数据闭环：按近 30 天各业务线的均播表现给选题评分加权（-0.42 ~ +0.42）。无数据返回空。"""
+    try:
+        from . import metrics
+
+        rows = metrics.biz_performance(30)
+    except Exception:
+        return {}
+    total_n = sum(int(r.get("n") or 0) for r in rows)
+    total_p = sum(int(r.get("plays") or 0) for r in rows)
+    if total_n < 2 or total_p <= 0:
+        return {}
+    overall = total_p / total_n
+    if overall <= 0:
+        return {}
+    out: dict[str, float] = {}
+    for r in rows:
+        n = int(r.get("n") or 0)
+        biz = r.get("biz") or ""
+        if not biz or n < 1:
+            continue
+        avg = float(r.get("plays") or 0) / n
+        ratio = (avg - overall) / overall
+        out[biz] = round(max(-0.6, min(0.6, ratio)) * 0.7, 2)
+    return out
+
+
 def generate_daily(day: str, cfg: dict | None = None, force: bool = False) -> int:
     """生成某天的候选选题，并选出前 N 条。返回候选总数。"""
     cfg = cfg or config.load_config()
@@ -54,8 +81,11 @@ def generate_daily(day: str, cfg: dict | None = None, force: bool = False) -> in
     if not pool:
         pool = [dict(t) for t in config.TOPIC_SEED]
     scored = []
+    weights = biz_weights()  # 数据闭环：历史表现好的业务线加分，差线降权
     for t in pool:
-        scored.append({**t, "score": round(float(t.get("score", 7.0)) + _jitter(day, t["title"]), 2)})
+        boost = float(weights.get(t.get("biz") or "", 0.0))
+        score = round(float(t.get("score", 7.0)) + _jitter(day, t["title"]) + boost, 2)
+        scored.append({**t, "score": max(0.1, min(10.0, score)), "boost": boost})
     scored.sort(key=lambda x: -x["score"])
     for t in scored[:12]:
         db.ex(

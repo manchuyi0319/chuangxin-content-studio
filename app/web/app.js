@@ -32,7 +32,7 @@ const S = {
   filter: 'all', activeTab: {}, qcOpen: {}, checks: {}, copied: {},
   pipeline: { running: false, steps: [], percent: 0, message: '' },
   wasRunning: false, pipeHideTimer: null, booted: false,
-  maitianJobRunning: false, dsLastOut: null
+  maitianJobRunning: false, dsLastOut: null, plan: null
 };
 
 /* ---------------- 基础设施 ---------------- */
@@ -160,6 +160,11 @@ function bindGlobal() {
   if (plb) plb.addEventListener('click', openPipeLogs);
   const dm = $('#drawer-mask');
   if (dm) dm.addEventListener('click', (e) => { if (e.target.id === 'drawer-mask' || e.target.closest('[data-drawer-close]')) closeDrawer(); });
+  const drw = $('#drawer');
+  if (drw) {
+    drw.addEventListener('click', onDrawerClick);
+    drw.addEventListener('change', onDrawerChange);
+  }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
   $('#btn-update').addEventListener('click', async () => {
     const res = await call('check_update', false);
@@ -170,11 +175,32 @@ function bindGlobal() {
   $('#view').addEventListener('change', onViewChange);
 }
 
+function aiEnabledNames() {
+  const cfg = ((S.boot && S.boot.config_public) || {});
+  const vis = cfg.visual || {};
+  const on = [];
+  if ((cfg.llm || {}).enabled) on.push('大模型文案');
+  if ((vis.image || {}).enabled) on.push('AI 配图');
+  if ((vis.video || {}).enabled) on.push('AI 视频');
+  if ((cfg.tts || {}).enabled) on.push('旁白配音');
+  return on;
+}
+
 async function runPipeline() {
   if (S.pipeline.running) { toast('流水线正在运行中', 'warn'); return; }
-  const res = await call('run_pipeline', true);
+  // AI 成本护栏：开启「生成前确认」且有已启用的 AI 能力时，先让用户决定本次是否调用 AI
+  let allowAi = true;
+  const guard = ((S.boot && S.boot.api_status && S.boot.api_status.guard) || {});
+  const onNames = aiEnabledNames();
+  if (guard.confirm_before_run && onNames.length) {
+    allowAi = window.confirm(
+      `本次出片将调用已启用的 AI 能力：${onNames.join('、')}（按服务商计费，可能产生费用）。\n\n` +
+      '点「确定」= 正常调用 AI；\n点「取消」= 本次只用本地素材与模板（不调用任何 AI，不产生费用）。'
+    );
+  }
+  const res = await call('run_pipeline', true, allowAi);
   if (!res.ok) { toast(res.error || '启动失败', 'err'); return; }
-  toast('流水线已启动：选题 → 脚本 → 渲染 → 质检', 'ok');
+  toast(allowAi ? '流水线已启动：选题 → 脚本 → 渲染 → 质检' : '流水线已启动（本次不调用 AI，仅本地素材与模板）', 'ok', 4200);
   S.wasRunning = true;
   const bar = $('#pipeline-bar');
   bar.hidden = false; bar.classList.remove('done');
@@ -297,11 +323,22 @@ function renderToday() {
   }
   if (cs.length) {
     const sch = (S.boot && S.boot.config_public && S.boot.config_public.schedule) || {};
+    const aiU = t.ai_usage || (S.boot && S.boot.ai_usage) || null;
+    let aiChip = '';
+    if (aiU) {
+      const lim = aiU.limits || {};
+      const totalLim = ['llm', 'image', 'video', 'tts'].reduce((n, k) => n + Number(lim[k] || 0), 0);
+      const count = Number(aiU.count || 0);
+      const txt = aiU.enabled === false ? 'AI 护栏已关闭' : `今日 AI 调用 ${count}/${totalLim}`;
+      aiChip = `<span class="chip ${aiU.enabled === false ? 'chip-orange' : (totalLim > 0 && count >= totalLim ? 'chip-red' : 'chip-gray')}" title="每日上限与台账可在 设置 → AI 成本护栏 查看">${I.shield}<span>${txt}</span></span>`;
+    }
     html += `<div class="today-tools">
       <button class="btn btn-sm" data-export-day>${I.download}<span>导出今日全部</span></button>
+      <button class="btn btn-sm" data-publish-plan>${I.clock}<span>发布排期</span></button>
       <button class="btn btn-sm" data-pipe-logs>${I.doc}<span>流水线日志</span></button>
       <span class="grow"></span>
-      <span class="mini-muted">每天 ${esc(sch.daily_time || '06:30')} 自动生成 · 成片均带配乐（可选旁白）</span>
+      ${aiChip}
+      <span class="mini-muted">每天 ${esc(sch.daily_time || '06:30')} 自动生成 · 成片均带配乐与 SRT 字幕（可选旁白）</span>
     </div>`;
   }
 
@@ -394,8 +431,10 @@ function pubCard(c) {
     const dlBtn = c.cards && c.cards.length
       ? `<button class="btn btn-soft btn-sm" data-dl="cards" data-cid="${c.id}">${I.download}<span>下载图文卡（${c.cards.length} 张）</span></button>`
       : (c.video_url ? `<button class="btn btn-soft btn-sm" data-dl="video" data-cid="${c.id}">${I.download}<span>下载成片</span></button>` : '');
+    const copyAllBtn = isFail ? '' : `<button class="btn btn-soft btn-sm" data-copy-all="${c.id}">${I.copy}<span>整套复制（${esc(meta.name)}）</span></button>`;
     actions = `<div class="pub-actions">
         ${dlBtn}
+        ${copyAllBtn}
         <button class="btn btn-sm" data-dl="cover" data-cid="${c.id}">${I.download}<span>导出封面</span></button>
         <button class="btn btn-sm" data-open-plat="${plat}" data-cid="${c.id}">${I.external}<span>打开${esc(meta.name)}发布页</span></button>
         <button class="btn btn-sm" data-open-pack="${c.id}">${I.doc}<span>打开发布包</span></button>
@@ -453,6 +492,7 @@ function pubCard(c) {
         ${pubMeta}
         <span class="chip chip-navy">${esc(c.biz || '')}</span>
         <span class="chip chip-gray">${esc(TYPE_NAMES[c.type] || '内容')}</span>
+        ${c.plan_time ? `<span class="chip chip-blue">${I.clock}<span>计划 ${esc(c.plan_time)} 发布</span></span>` : ''}
         ${qcBadge}
       </div>
       <h3 class="pub-title">${esc(c.title || '')}</h3>
@@ -532,6 +572,11 @@ function renderTopics() {
   const used = p.items.filter((t) => t.used).length;
   const cand = p.items.filter((t) => t.status === 'candidate').length;
   setSub(`${p.day} · 每日自动从选题库与内部问题里打分，选出 3 条不同业务线`);
+  const w = p.weights || {};
+  const wParts = Object.keys(w).map((k) => `${k} ${w[k] >= 0 ? '+' : ''}${Number(w[k]).toFixed(2)}`);
+  const weightBar = wParts.length
+    ? `<div class="notice-bar ok">${I.spark}<div><b>选题评分已接入数据闭环</b><span>按近 30 天各业务线均播加权：${esc(wParts.join('　·　'))}（均播高加分，持续偏低自动降权）</span></div></div>`
+    : '';
   const rows = p.items.map((t) => {
     const st = t.used ? 'used' : (t.status === 'selected' ? 'sel' : (t.status === 'dropped' ? 'drop' : 'cand'));
     const tag = t.used ? '<span class="status-tag used">已产出内容</span>'
@@ -551,6 +596,7 @@ function renderTopics() {
         <div class="topic-meta">
           <span class="chip chip-navy" style="height:20px">${esc(t.biz || '—')}</span>
           ${t.angle ? `<span>角度：${esc(t.angle)}</span>` : ''}
+          ${w[t.biz] ? `<span class="chip ${w[t.biz] > 0 ? 'chip-green' : 'chip-orange'}" style="height:20px">数据加权 ${w[t.biz] > 0 ? '+' : ''}${Number(w[t.biz]).toFixed(2)}</span>` : ''}
           <span>来源：${esc(t.source || '选题库')}</span>
           ${t.preview ? `<span class="chip ${TYPE_CHIP[t.preview.type] || 'chip-gray'}" style="height:20px">${esc(t.preview.type_name)}</span>` : ''}
           ${t.preview && t.preview.note ? `<span class="topic-preview">${esc(t.preview.note)}</span>` : ''}
@@ -567,6 +613,7 @@ function renderTopics() {
       <div class="mini-stat"><div class="ms-ico green">${I.check}</div><div><div class="ms-num">${used}</div><div class="ms-lbl">今日已产出内容</div></div></div>
       <div class="mini-stat"><div class="ms-ico orange">${I.doc}</div><div><div class="ms-num">${cand}</div><div class="ms-lbl">候选池剩余</div></div></div>
     </div>
+    ${weightBar}
     <div class="toolbar">
       <button class="btn btn-sm" data-regen-topics ${p.has_content ? 'disabled' : ''}>${I.refresh}<span>重掷候选选题</span></button>
       <span class="hint">${p.has_content ? '今日已有内容产出，不能重掷（可在「设置 → 应用」里忽略）。明天会自动换一批。' : '重掷只换未采用的候选；已采用的保留。'}</span>
@@ -654,6 +701,29 @@ function renderMetrics() {
     <td class="num-cell ${r.leads ? '' : 'zero'}">${Number(r.leads || 0).toLocaleString()}</td>
   </tr>`).join('');
 
+  const ins = m.insights || {};
+  const bizRows = ins.rows || [];
+  let bizHtml = '';
+  if (bizRows.length) {
+    const trs = bizRows.map((r) => `<tr>
+      <td><span class="chip chip-navy">${esc(r.biz || '—')}</span></td>
+      <td class="num-cell">${Number(r.n || 0).toLocaleString()}</td>
+      <td class="num-cell">${Number(r.plays || 0).toLocaleString()}</td>
+      <td class="num-cell"><b>${Number(r.avg_plays || 0).toLocaleString()}</b></td>
+      <td class="num-cell">${Number(r.avg_likes || 0).toLocaleString()}</td>
+      <td class="num-cell">${Number(r.leads || 0).toLocaleString()}</td>
+    </tr>`).join('');
+    const advice = (ins.advice || []).map((a) => `<div>· ${esc(a)}</div>`).join('');
+    bizHtml = `<div class="biz-panel">
+      <div class="biz-head"><b>业务线表现（近 30 天）</b><span class="mini-muted">均播高的业务线会在选题评分里自动加权，持续偏低会自动降权</span></div>
+      <div class="table-card"><table class="data-table">
+        <thead><tr><th>业务线</th><th>内容数</th><th>总播放</th><th>均播</th><th>均赞</th><th>线索</th></tr></thead>
+        <tbody>${trs}</tbody>
+      </table></div>
+      ${advice ? `<div class="notice-bar ok">${I.spark}<div><b>数据建议</b><span>${advice}</span></div></div>` : ''}
+    </div>`;
+  }
+
   const report = m.has_report
     ? `<div class="report-box"><div class="report-head"><span>周报预览</span><span class="mini-muted">已存到 workspace/exports/周报_日期.md</span></div><pre class="report-body">${esc(m.report)}</pre></div>`
     : `<div class="report-box"><div class="report-head"><span>周报</span></div><div class="report-placeholder">还没有周报。每周一 09:00 自动生成，也可以现在点「生成周报」。</div></div>`;
@@ -661,6 +731,7 @@ function renderMetrics() {
   $('#view').innerHTML = `
     ${dueHtml}
     <div class="kpi-grid">${kpis}</div>
+    ${bizHtml}
     <div class="src-bar">
       <span class="chip ${mtRows ? 'chip-green' : 'chip-gray'}">麦田采集 ${mtRows} 行</span>
       <span class="chip ${src.csv ? 'chip-blue' : 'chip-gray'}">CSV 导入 ${src.csv || 0} 行</span>
@@ -704,10 +775,10 @@ function renderDatasource() {
   if (dsBadge) dsBadge.hidden = !!m.ready;
 
   const checks = [
-    ['麦田源码', !!m.cloned, m.cloned ? '已找到 engine/maitian' : '缺少 engine/maitian 源码'],
-    ['Node.js', !!m.node, m.node ? esc(m.node_version || m.node) : '未检测到 Node（需要 ≥ 22.5）'],
-    ['Chrome', !!m.chrome, m.chrome ? '已安装（专用浏览器用于只读采集）' : '未检测到 Chrome'],
-    ['配置文件', !!m.initialized, m.initialized ? 'config.json 已就绪（只读采集模式）' : '尚未初始化，点上方按钮生成'],
+    ['麦田源码', !!m.cloned, m.cloned ? '已随程序内置 engine/maitian（读取代码只读采集）' : '缺少 engine/maitian 源码'],
+    ['Node.js', !!m.node, m.node ? (m.node_bundled ? `已随程序内置运行环境 ${esc(m.node_version || '')}（免安装）` : esc(m.node_version || m.node)) : '未检测到 Node（需要 ≥ 22.5）'],
+    ['Chrome', !!m.chrome, m.chrome ? `已安装（${esc(m.chrome_kind || 'Chrome')}，自动借用做只读采集，无需装扩展）` : '未检测到 Chrome / Edge，请安装其一'],
+    ['配置文件', !!m.initialized, m.initialized ? 'config.json 已就绪（首次启动已自动生成，只读采集模式）' : '尚未初始化，点上方按钮生成'],
     ['发布助手', !!(m.plugin && m.plugin.present), (m.plugin && m.plugin.present) ? `已随程序内置 v${esc(m.plugin.version || '')}（本地插件 · 免装扩展）` : '缺少 engine/maitian/plugin'],
     ['采集数据库', !!m.db_exists, m.db_exists ? esc(m.db_path || '') : '尚无数据，采集一次后生成']
   ];
@@ -715,7 +786,7 @@ function renderDatasource() {
 
   let jobHtml = '';
   if (job.running) {
-    jobHtml = `<div class="notice-bar job"><span class="spinner sm"></span><div><b>麦田只读采集进行中</b><span id="ds-job-msg">${esc(job.message || '正在打开专用 Chrome 采集…')}</span></div></div>`;
+    jobHtml = `<div class="notice-bar job"><span class="spinner sm"></span><div><b>麦田只读采集进行中</b><span id="ds-job-msg">${esc(job.message || '正在打开专用浏览器采集…')}</span></div></div>`;
   } else if (job.finished_at && job.result) {
     const r = job.result || {};
     const stepRows = (r.steps || []).map((x) => `<div class="job-step ${x.ok ? 'ok' : 'no'}"><b>${x.ok ? '✓' : '✕'} ${esc(x.name)}</b><span>${esc(String(x.output || '').slice(-300))}</span></div>`).join('');
@@ -778,7 +849,7 @@ function renderDatasource() {
         <div class="set-head">${I.db}<span>平台账号状态</span><span class="set-tag">只读 · 不发布</span></div>
         <div class="set-body">
           <div class="plat-list">${platRows}</div>
-          <div class="form-hint">首次流程：①「初始化麦田配置」→ ②「打开登录页」，在自动打开的专用 Chrome 里扫码登录 抖音 / 小红书 / B站（发布助手已随程序内置，无需去应用商店安装扩展）→ 关掉该浏览器 → ③「体检登录态」→ ④「立即采集（只读）」。之后每天到点自动采集；CSV 导入始终可用。</div>
+          <div class="form-hint">零安装说明：麦田源码、Node 运行时、发布助手均已随程序内置，首次启动会自动生成 config.json，并自动借用本机已装的 Chrome 或 Edge——无需装扩展、无需配环境。首次流程：①「打开登录页」，在自动打开的浏览器里扫码登录 抖音 / 小红书 / B站 → 关掉该浏览器 → ②「体检登录态」→ ③「立即采集（只读）」。之后每天到点自动采集；CSV 导入始终可用。</div>
         </div>
       </section>
 
@@ -790,7 +861,7 @@ function renderDatasource() {
             <button class="btn btn-sm" data-import-csv>${I.up}<span>导入 CSV</span></button>
             <button class="btn btn-sm" data-template>${I.doc}<span>下载模板</span></button>
             <button class="btn btn-sm" data-mt-dir="dir">${I.folder}<span>麦田目录</span></button>
-            <button class="btn btn-sm" data-mt-dir="profile">${I.folder}<span>专用 Chrome 目录</span></button>
+            <button class="btn btn-sm" data-mt-dir="profile">${I.folder}<span>专用浏览器目录</span></button>
           </div>
           <div class="form-hint">当前素材策略：<b>${polLabel}</b>（可在 设置 → 素材来源策略 修改）。出片时：本地素材够用优先切片；主题成片先试 AI 视频开场 / AI 配图，失败自动回退本地模板。</div>
           <div class="form-hint">红线：麦田只读取你已登录账号后台的作品播放 / 互动数据，不点击发布、不代填表、不保存平台密码；采集结果先落在麦田本机库，再同步进本应用看板。</div>
@@ -863,6 +934,55 @@ async function openPipeLogs() {
   openDrawer('流水线日志', html);
 }
 
+/* ================= 发布排期清单（抽屉） ================= */
+async function openPublishPlan() {
+  const r = await call('publish_plan', S.today ? S.today.day : '', true);
+  if (!r.ok) { toast(r.error || '生成排期失败', 'err'); return; }
+  S.plan = r;
+  renderPlanDrawer();
+}
+function renderPlanDrawer() {
+  const r = S.plan || { day: '', items: [] };
+  const rows = (r.items || []).map((it) => `<div class="plan-row">
+      <input class="input small plan-time" type="time" data-plan-time="${it.id}" value="${esc(it.plan_time || '')}" title="修改发布时间，自动保存并更新清单">
+      <div class="plan-main">
+        <div class="plan-title">${esc(it.title || '')}</div>
+        <div class="mini-muted">c${String(it.id).padStart(4, '0')} · ${esc(it.type_name || '')} · ${esc(it.biz || '')} · ${(it.platforms || []).map(platName).join(' / ') || '—'}</div>
+      </div>
+      ${statusChip(it.status)}
+    </div>`).join('');
+  const html = `
+    <div class="detail-sec">
+      <h4>${esc(r.day || '今日')} 发布排期</h4>
+      <div class="mini-muted">按时间依次发布；可直接改时间（自动保存并重写清单）。发布前先在今日发布页点「整套复制」，粘贴标题/正文/话题，并勾选 3 项后标记已发布。</div>
+      <div class="plan-list">${rows || '<div class="mini-muted">今天还没有待发布内容，先跑一次流水线。</div>'}</div>
+      <div class="action-row" style="margin-top:12px">
+        <button class="btn btn-sm btn-primary" data-plan-open-exports>${I.folder}<span>打开导出目录</span></button>
+        <button class="btn btn-sm" data-plan-refresh>${I.refresh}<span>刷新</span></button>
+        <button class="btn btn-ghost btn-sm" data-drawer-close>关闭</button>
+      </div>
+      ${r.path ? `<div class="form-hint">清单已保存：<code>${esc(r.path)}</code></div>` : ''}
+    </div>`;
+  openDrawer('发布排期清单', html);
+}
+async function onDrawerClick(ev) {
+  const t = ev.target.closest('button, [data-drawer-close], [data-plan-open-exports], [data-plan-refresh]');
+  if (!t) return;
+  if (t.hasAttribute('data-plan-open-exports')) { await call('open_exports'); toast('已打开导出目录（排期清单在 exports\\发布排期_日期.md）', 'ok', 3600); return; }
+  if (t.hasAttribute('data-plan-refresh')) { await openPublishPlan(); return; }
+}
+async function onDrawerChange(ev) {
+  const el = ev.target;
+  if (!el.matches('[data-plan-time]')) return;
+  const cid = Number(el.dataset.planTime);
+  const res = await call('set_plan_time', cid, el.value || '');
+  if (!res.ok) { toast(res.error || '保存时间失败', 'err'); return; }
+  S.plan = res.page || S.plan;
+  toast(`已更新计划发布时间：${el.value || '未设置'}`, 'ok');
+  renderPlanDrawer();
+  if (S.today) { S.today = await call('today'); if (S.page === 'today') renderKeepScroll(renderToday); }
+}
+
 /* ================= 设置 · 视觉生成预设 ================= */
 const IMAGE_PROVIDERS = [
   ['openai', 'OpenAI 兼容（OpenAI / 聚合网关 / 硅基流动等）'],
@@ -932,6 +1052,20 @@ function renderSettings() {
   const vd = (cfg.visual && cfg.visual.video) || {};
   const tts = cfg.tts || {};
   const visPolicy = (cfg.visual && cfg.visual.material_policy) || 'auto';
+  const agcfg = cfg.ai_guard || {};
+  const au = st.ai_usage || { used: {}, limits: {}, count: 0, recent: [] };
+  const guardRows = [['llm', '大模型文案'], ['image', 'AI 配图'], ['video', 'AI 视频'], ['tts', '旁白配音']].map(([k, name]) => {
+    const u = Number((au.used || {})[k] || 0);
+    const lim = Number((au.limits || {})[k] != null ? au.limits[k] : (agcfg['daily_' + k] != null ? agcfg['daily_' + k] : 0));
+    const pct = lim > 0 ? Math.min(100, Math.round((u / lim) * 100)) : (u > 0 ? 100 : 0);
+    const cls = pct >= 100 ? 'full' : (pct >= 70 ? 'warn' : '');
+    return `<div class="guard-row">
+      <div class="guard-name">${name}</div>
+      <div class="guard-bar"><i class="${cls}" style="width:${pct}%"></i></div>
+      <div class="guard-num"><span>${u} /</span><input class="input small guard-in" type="number" min="0" max="1000" id="ag-${k}" value="${lim}" title="每日上限（次），0 表示禁止"></div>
+    </div>`;
+  }).join('');
+  const guardRecent = (au.recent || []).slice(0, 8).map((r) => `<div class="guard-log"><span class="chip ${r.status === 'ok' ? 'chip-green' : 'chip-red'}">${r.status === 'ok' ? '成功' : '失败'}</span><b>${esc(r.kind_name || r.kind)}</b><span class="mini-muted">${esc(r.provider || '')}${r.model ? ' · ' + esc(r.model) : ''}${r.note ? ' · ' + esc(r.note) : ''}</span><span class="mini-muted" style="margin-left:auto">${esc(timePart(r.created_at))}</span></div>`).join('');
   setSub(`所有配置只存在本机 workspace/config.json · 不联网校验、不注册账号`);
   const engRows = (st.engines || []).map((e) => {
     const cls = e.ready ? 'ready' : (e.mode === '兜底' ? 'fallback' : '');
@@ -1064,10 +1198,24 @@ function renderSettings() {
       </section>
 
       <section class="set-card">
+        <div class="set-head">${I.shield}<span>AI 成本护栏</span><span class="set-tag">今日已调用 ${Number(au.count || 0)} 次</span></div>
+        <div class="set-body">
+          <div class="form-row"><span class="form-label">启用护栏</span><label class="switch"><input type="checkbox" id="ag-enabled" ${agcfg.enabled !== false ? 'checked' : ''}><span class="track"></span><span class="sw-label">达到每日上限后自动跳过 AI，回退本地素材与模板（流水线不断供）</span></label></div>
+          <div class="form-row"><span class="form-label">生成前确认</span><label class="switch"><input type="checkbox" id="ag-confirm" ${agcfg.confirm_before_run ? 'checked' : ''}><span class="track"></span><span class="sw-label">手动重跑流水线前先弹窗确认是否调用 AI（点取消则本次零费用出片）</span></label></div>
+          <div class="guard-list">${guardRows}</div>
+          <div class="form-hint">上限按「调用次数」计（视频按条、配图按张、旁白按句、大模型按次），填 0 表示禁止该类调用。今日失败 ${Number(au.failed_today || 0)} 次（失败不计入上限）；达到上限或未配 Key 时自动回退本地模板，不影响出片与质检。</div>
+          ${guardRecent ? `<details class="adv"><summary>最近 AI 调用台账</summary>${guardRecent}</details>` : ''}
+          <div class="action-row" style="margin:0">
+            <button class="btn btn-sm" data-reset-ai-usage>${I.refresh}<span>清空今日调用计数</span></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-card">
         <div class="set-head">${I.shield}<span>开源引擎接入</span><span class="set-tag">三件套 + FFmpeg</span></div>
         <div class="set-body">
           ${engRows}
-          <div class="form-hint">引擎已克隆到 <code>engine/</code> 并自动探测。依赖装好后自动切换为开源引擎；未就绪时走内置兜底（同样出片、同样质检）。安装步骤见 <code>docs/ENGINES.md</code>。</div>
+          <div class="form-hint">麦田（只读采集）源码与 Node 运行时已随程序内置，下载解压即可用，无需配置；其余开源引擎放在 <code>engine/</code> 会自动探测，就绪后切换为开源引擎，未就绪时走内置兜底（同样出片、同样质检）。说明见 <code>docs/ENGINES.md</code>。</div>
         </div>
       </section>
 
@@ -1094,7 +1242,7 @@ function renderSettings() {
             <button class="btn btn-sm" data-open-inbox>收件箱</button>
             ${up.status === 'available' ? `<button class="btn btn-sm btn-primary" data-apply-update>应用 v${esc(up.available)}</button>` : ''}
           </div>
-          <div class="form-hint">把更新 zip 放进收件箱 <code>workspace\\updates\\inbox</code>，或从「选择更新包」导入；只覆盖 app、core、程序与版本文件，<b>绝不动 workspace 与 engine</b>；校验失败会拒绝，覆盖失败自动回滚。</div>
+          <div class="form-hint">把更新 zip 放进收件箱 <code>workspace\\updates\\inbox</code>，或从「选择更新包」导入；只覆盖程序与引擎源码（app、core、engine、runtime、版本文件），<b>绝不动 workspace（你的数据与密钥）以及麦田的 config.json / 采集数据</b>；校验失败会拒绝，覆盖失败自动回滚。</div>
         </div>
       </section>
 
@@ -1142,6 +1290,17 @@ async function onViewClick(ev) {
     toast(`已导出 ${res.count} 条到 workspace\\exports\\${res.name}（已打开文件夹）`, 'ok', 4200);
     return;
   }
+  if (t.hasAttribute('data-publish-plan')) { openPublishPlan(); return; }
+  if (t.dataset.copyAll) {
+    const cid = Number(t.dataset.copyAll);
+    const plat = S.activeTab[cid] || 'douyin';
+    const res = await call('copy_all', cid, plat);
+    if (!res.ok) { toast(res.error || '复制失败', 'err'); return; }
+    const chk = checksOf(cid); chk.copy = true; saveChecks(); updatePublishBtn(cid);
+    t.classList.add('copied');
+    toast(`已整套复制（${platName(plat)}）：标题 + 正文 + 话题 + 首评，共 ${res.chars || 0} 字，到发布页直接粘贴`, 'ok', 4200);
+    return;
+  }
   if (t.dataset.retry) {
     const cid = Number(t.dataset.retry);
     toast('正在重试这一条：重新渲染 + 质检…', 'ok');
@@ -1166,7 +1325,7 @@ async function onViewClick(ev) {
     const res = await call('maitian_login', t.dataset.mtLogin || '');
     if (res.page) S.datasource = res.page;
     if (res.ok) {
-      toast(res.message || '已打开专用 Chrome 登录页', 'ok', 4800);
+      toast(res.message || '已打开专用浏览器登录页', 'ok', 4800);
       if (S.page === 'datasource') renderDatasource();
     } else toast(res.error || '打开登录页失败', 'warn', 5200);
     return;
@@ -1184,7 +1343,7 @@ async function onViewClick(ev) {
     const res = await call('maitian_collect');
     if (!res.ok) { toast(res.error || '无法启动采集', 'warn'); return; }
     S.maitianJobRunning = true;
-    toast('已开始只读采集：会打开专用 Chrome 读取各平台后台数据', 'ok', 4200);
+    toast('已开始只读采集：会打开专用浏览器读取各平台后台数据', 'ok', 4200);
     S.datasource = await call('data_sources_page');
     if (S.page === 'datasource') renderDatasource();
     return;
@@ -1312,6 +1471,16 @@ async function onViewClick(ev) {
   // 设置
   if (t.hasAttribute('data-save-settings')) { await saveSettings(); return; }
   if (t.hasAttribute('data-reset-settings')) { S.settings = await call('settings_page'); renderKeepScroll(renderSettings); toast('已还原为当前生效配置', 'ok'); return; }
+  if (t.hasAttribute('data-reset-ai-usage')) {
+    if (!window.confirm('清空今日 AI 调用计数（只清计数，不影响已生成内容和设置），继续？')) return;
+    const res = await call('reset_ai_usage');
+    if (!res.ok) { toast(res.error || '操作失败', 'err'); return; }
+    S.settings = res.page;
+    if (S.boot) S.boot.ai_usage = S.settings.ai_usage;
+    renderKeepScroll(renderSettings);
+    toast('已清空今日调用计数', 'ok');
+    return;
+  }
   if (t.dataset.openFolder) { const r = await call('open_engine_folder', t.dataset.openFolder === 'workspace' ? 'workspace' : t.dataset.openFolder === 'logs' ? 'logs' : t.dataset.openFolder === 'exports' ? 'exports' : 'app_root'); if (!r.ok) toast(r.error || '打开失败', 'err'); return; }
   if (t.dataset.engineDir) { const r = await call('open_engine_folder', t.dataset.engineDir); if (!r.ok) toast(r.error || '目录不存在', 'err'); return; }
   if (t.hasAttribute('data-check-update')) {
@@ -1375,11 +1544,26 @@ async function saveSettings() {
       source_dir: val('set-update-dir'),
       poll_minutes: Number(val('set-update-poll')) || 5,
       auto: chk('set-update-auto')
+    },
+    ai_guard: {
+      enabled: chk('ag-enabled'),
+      confirm_before_run: chk('ag-confirm'),
+      daily_llm: Math.max(0, Number(val('ag-llm')) || 0),
+      daily_image: Math.max(0, Number(val('ag-image')) || 0),
+      daily_video: Math.max(0, Number(val('ag-video')) || 0),
+      daily_tts: Math.max(0, Number(val('ag-tts')) || 0)
     }
   };
   const res = await call('save_settings', patch);
   if (!res.ok) { toast(res.error || '保存失败', 'err'); return; }
   S.settings = res.page;
+  if (S.boot) {
+    S.boot.config_public = res.page.config;
+    S.boot.ai_usage = res.page.ai_usage;
+    if (S.boot.api_status && res.page.ai_usage) {
+      S.boot.api_status.guard = { enabled: !!res.page.ai_usage.enabled, confirm_before_run: !!res.page.ai_usage.confirm_before_run, used: res.page.ai_usage.used };
+    }
+  }
   renderKeepScroll(renderSettings);
   toast('设置已保存', 'ok');
 }

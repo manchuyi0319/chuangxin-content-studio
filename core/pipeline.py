@@ -56,10 +56,26 @@ def _log(msg: str) -> None:
         _STATE["message"] = msg
 
 
-def run_sync(day: str | None = None, force: bool = False, trigger: str = "manual") -> dict:
-    """同步执行一次流水线（api 会在后台线程调用它）。"""
+def run_sync(day: str | None = None, force: bool = False, trigger: str = "manual", allow_ai: bool = True) -> dict:
+    """同步执行一次流水线（api 会在后台线程调用它）。
+
+    allow_ai=False 时本次不调用任何 AI（大模型 / 配图 / 视频 / 旁白），全部走本地模板；
+    自动任务在「AI 成本护栏 → 生成前确认」开启时自动降级为 allow_ai=False。
+    """
     day = day or db.today()
     cfg = cfgmod.load_config()
+    if allow_ai and trigger == "auto" and (cfg.get("ai_guard") or {}).get("confirm_before_run"):
+        allow_ai = False
+    if not allow_ai:
+        cfg = copymod.deepcopy(cfg)
+        cfg.setdefault("llm", {})["enabled"] = False
+        vis = cfg.setdefault("visual", {})
+        if isinstance(vis.get("image"), dict):
+            vis["image"]["enabled"] = False
+        if isinstance(vis.get("video"), dict):
+            vis["video"]["enabled"] = False
+        cfg.setdefault("tts", {})["enabled"] = False
+    cfg["_allow_ai"] = bool(allow_ai)
     started = db.now()
     with _LOCK:
         _STATE.clear()
@@ -226,7 +242,7 @@ def run_sync(day: str | None = None, force: bool = False, trigger: str = "manual
         db.kv_set("last_run_day", day)
 
 
-def start(day: str | None = None, force: bool = False, trigger: str = "manual") -> dict:
+def start(day: str | None = None, force: bool = False, trigger: str = "manual", allow_ai: bool = True) -> dict:
     """从后台线程启动流水线；如果正在运行则拒绝重复启动。"""
     with _LOCK:
         if _STATE.get("running"):
@@ -234,7 +250,7 @@ def start(day: str | None = None, force: bool = False, trigger: str = "manual") 
     day = day or db.today()
 
     def _runner():
-        run_sync(day, force=force, trigger=trigger)
+        run_sync(day, force=force, trigger=trigger, allow_ai=allow_ai)
 
     threading.Thread(target=_runner, name="cx-pipeline", daemon=True).start()
     return {"ok": True, "day": day}

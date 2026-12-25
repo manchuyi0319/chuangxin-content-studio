@@ -127,11 +127,19 @@ def default_config() -> dict:
             "speed": 1.0,
         },
         "schedule": {"daily_time": "06:30", "metrics_time": "07:00", "metrics_auto": True, "poll_minutes": 30, "catch_up": True},
+        "ai_guard": {
+            "enabled": True,                     # 每日 AI 调用上限护栏（超限自动回退本地模板）
+            "confirm_before_run": False,         # 生成前确认：开启后自动任务不调用 AI，手动运行会先提示
+            "daily_llm": 60,                     # 大模型调用次数 / 天
+            "daily_image": 40,                   # AI 配图张数 / 天
+            "daily_video": 6,                    # AI 视频条数 / 天
+            "daily_tts": 60,                     # 旁白配音句数 / 天
+        },
         "update": {"auto": True, "poll_minutes": 5, "source_dir": "", "apply_on_idle": True},
         "desktop": {"autostart": False, "close_to_tray": True},
         "publish": {"daily_count": 3},
         "material_dirs": _guess_material_dirs(),
-        "engines": {"ffmpeg": "", "autoclip": "", "mpt": "", "maitian": ""},
+        "engines": {"ffmpeg": "", "autoclip": "", "mpt": "", "maitian": "", "node": ""},
         "copy": {
             "brand_sign": "湖南创芯",
             "cta": "想了解课程和项目，评论或私信「了解」。",
@@ -199,6 +207,15 @@ def _migrate_visual(cfg: dict) -> None:
     sch = cfg.setdefault("schedule", {})
     sch.setdefault("metrics_time", "07:00")
     sch.setdefault("metrics_auto", True)
+    g = cfg.setdefault("ai_guard", {})
+    if not isinstance(g, dict):
+        cfg["ai_guard"] = {}
+        g = cfg["ai_guard"]
+    g.setdefault("enabled", True)
+    g.setdefault("confirm_before_run", False)
+    for k, dv in (("daily_llm", 60), ("daily_image", 40), ("daily_video", 6), ("daily_tts", 60)):
+        g.setdefault(k, dv)
+    cfg.setdefault("engines", {}).setdefault("node", "")
 
 
 def save_config(cfg: dict) -> None:

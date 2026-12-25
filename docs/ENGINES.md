@@ -1,13 +1,14 @@
 # 开源引擎接入说明（AutoClip / MoneyPrinterTurbo / 麦田）
 
-三件套已经克隆进 `engine/`（不入 Git，换机需重新克隆或从旧机拷 `engine/`）：
+麦田（只读采集）已随仓库与发布包交付（`engine/maitian` 源码 + 内置发布助手）；AutoClip / MoneyPrinterTurbo 为可选引擎，需自行克隆到 `engine/`（不入 Git）：
 
 | 目录 | 仓库 | 用途 | 当前状态 |
 |---|---|---|---|
 | `engine/autoclip` | zhouxiaoka/autoclip（MIT） | 直播回放 / 长视频 → 高光竖屏切片 | 源码就绪，依赖未装；切片走内置 FFmpeg + 统一后处理 |
 | `engine/mpt` | harry0703/MoneyPrinterTurbo（MIT） | 主题 → 脚本 → 配音 → 素材 → 成片 | 源码就绪，依赖未装；主题成片走内置品牌图卡成片 |
-| `engine/maitian` | CzzzzzzJ/mdldm-maitian（MIT） | 只读采集自己账号的数据（不发布） | **已接入**（v0.4）：`core/maitian.py` 只读适配 + 定时采集；首次需在「账号与数据源」初始化配置并在专用 Chrome 装扩展登录 |
+| `engine/maitian` | CzzzzzzJ/mdldm-maitian（MIT） | 只读采集自己账号的数据（不发布） | **已内置**（v0.5）：源码 + 内置发布助手随程序/仓库交付，便携 Node v22.14.0 随发布包，首次启动自动生成配置，自动用 Chrome 或 Edge；`core/maitian.py` 只读适配 + 定时采集 |
 | FFmpeg | imageio-ffmpeg 自带静态版（或放 `engine/ffmpeg/`） | 编码 / 叠加 / 规格转码 | **已就绪**（打包版内置） |
+| Node 运行时 | Node.js v22.14.0 便携版（`runtime/node/node.exe`） | 运行麦田 `hub.mjs`（只读采集） | **已随包内置**（免安装；开发态 `python scripts/fetch_runtime.py` 下载） |
 
 **应用会自动探测**：`设置 → 开源引擎接入` 里看到状态。
 - 显示「开源」= 依赖已装、会自动调用对应开源 CLI；
@@ -52,13 +53,12 @@ copy config.example.toml config.toml
 
 > 2026-12-25 更新：应用已内置只读适配层 `core/maitian.py`，不再需要手工 CSV 才能进看板（CSV 仍保留为兜底）。
 
-- 界面入口：左侧「账号与数据源」。首次流程：
-  1. **初始化麦田配置**：应用用 `engine/maitian/config.example.json` 生成只读采集配置（`driver: direct`、专用 `chromePort: 9333`、专用 profile 放 `workspace/maitian/chrome-profile`、关闭 youtube/x/instagram/threads/zsz/kuaishou/zhihu/wechat、关闭 `accountTrafficAuto`、`auto: []` 不开自动发布）。
-  2. **打开登录页**：应用执行 `node src/hub.mjs login`，启动专用 Chrome 并打开「麦田发布助手」应用商店页；在**这个专用 Chrome** 里安装扩展（只读页面数据）并扫码登录 抖音 / 小红书 / B站，完成后关闭该浏览器。
-  3. **体检登录态**：`node src/hub.mjs doctor`（依赖专用 Chrome 里已装扩展）。
-  4. **立即采集（只读）**：`node src/hub.mjs metrics-accounts` → `node src/hub.mjs metrics` → 应用读取 `engine/maitian/data/hub.db`（只读打开）写入本应用 `metrics` 表（`source=maitian_account` / `maitian_episode`，按标题自动匹配内容）。
-- 定时：`设置 → 调度 → 数据采集时间`（默认每天 07:00）自动采集并入库；`workspace/maitian/` 存专用 Chrome 目录与采集工程目录。
-- 前提：本机 Node.js ≥ 22.5、Chrome；打包版/同事机需把 `engine/maitian` 源码放到程序目录的 `engine/maitian`（或在 `workspace/config.json` 的 `engines.maitian` 指定路径），并在本机点一次「重写麦田配置」（路径与随机 `web.key` 每台机器不同）。
+- 界面入口：左侧「账号与数据源」。**首次启动已自动完成配置**（`core/maitian.ensure_setup` 用 `config.example.json` 生成 `engine/maitian/config.json`：`driver: direct`、专用 `chromePort: 9333`、profile 放 `workspace/maitian/chrome-profile`、关闭 youtube/x/instagram/threads/zsz/kuaishou/zhihu/wechat、关闭 `accountTrafficAuto`、`auto: []` 不开自动发布；并把发布助手切到内置本地插件）。首次流程只剩三层：
+  1. **打开登录页**：应用用内置 Node 执行 `src/hub.mjs login`，启动专用浏览器（本机 Chrome，找不到自动用 Edge）并打开登录页；扫码登录 抖音 / 小红书 / B站（发布助手已内置，无需装扩展），完成后关闭该浏览器。
+  2. **体检登录态**：`node src/hub.mjs doctor`。
+  3. **立即采集（只读）**：`node src/hub.mjs metrics-accounts` → `node src/hub.mjs metrics` → 应用读取 `engine/maitian/data/hub.db`（只读打开）写入本应用 `metrics` 表（`source=maitian_account` / `maitian_episode`，按标题自动匹配内容）。
+- 定时：`设置 → 调度 → 数据采集时间`（默认每天 07:00）自动采集并入库；`workspace/maitian/` 存专用浏览器目录与采集工程目录。
+- 依赖：**Node 运行时已随发布包内置**（`runtime/node/node.exe`，v22.14.0；无需用户安装 Node）；浏览器借用本机 Chrome 或 Edge 其一即可（Chrome 优先）；开发态 clone 仓库后执行 `python scripts/fetch_runtime.py` 下载 Node（可用环境变量 `CX_NODE_MIRROR` 换镜像）。
 - 红线：只读账号后台作品数据，**不发布、不模拟登录发布、不填表、不保存平台密码**；采集配置里 `auto: []`，不要添加发布平台。
 - 兜底：`数据复盘 → 导入数据 CSV`（列：`content_id, day, platform, title, plays, likes, comments, saves, leads`）任何时候可用。
 
@@ -72,6 +72,6 @@ copy config.example.toml config.toml
 
 ## 五、版本锁定
 
-- 三件套都是浅克隆主分支，**建议定版后锁定 tag**：`git -C engine\autoclip checkout <tag>` 等；升级走「跑 3 条样片 → 质检通过 → 才切换」。
-- `engine/` 不随更新包分发，也不会被更新器触碰；换机时整目录拷走即可。
+- 麦田源码已纳入仓库（`engine/maitian/src` `scripts` `plugin` 等，112 个文件），其本机 `config.json`、`data/`、`devices/` 不入库；可选引擎 AutoClip / MoneyPrinterTurbo 若自行克隆，建议定版后锁定 tag，升级走「跑 3 条样片 → 质检通过 → 才切换」。
+- 更新包已含 `engine/`（麦田源码 + 发布助手）与 `runtime/`（Node 运行时），**解压即用**；更新器覆盖 `engine/` 后自动保留旧版 `engine/maitian/config.json`、`config.json.bak`、`data/`、`devices/`，`workspace/` 永不触碰。AutoClip / MPT 不在包内，更新不影响它们。
 - 本应用自身更新：`scripts/release.py` 产出 `创芯内容台-vX.Y.Z-win64.zip`（带 `update.json` + `files.sha256`）。把 zip 放进「设置 → 自动更新 → 收件箱／共享目录」，或发同事后让他在「设置 → 选择更新包」导入。

@@ -22,6 +22,13 @@ def make_pkg(dirpath: Path, version: str, marker: str) -> None:
     (dirpath / "core").mkdir(parents=True, exist_ok=True)
     (dirpath / "app" / "index.html").write_text(f"<h1>{marker}</h1>", encoding="utf-8")
     (dirpath / "core" / "mod.py").write_text(f"VERSION = '{version}'\nMARK = '{marker}'\n", encoding="utf-8")
+    # v0.5：麦田源码与 Node 运行时随更新包下发（开箱即用）
+    (dirpath / "engine" / "maitian" / "src").mkdir(parents=True, exist_ok=True)
+    (dirpath / "engine" / "maitian" / "plugin" / "lib").mkdir(parents=True, exist_ok=True)
+    (dirpath / "engine" / "maitian" / "src" / "hub.mjs").write_text(f"// HUB {marker}\n", encoding="utf-8")
+    (dirpath / "engine" / "maitian" / "plugin" / "lib" / "publish.js").write_text(f"// PLUGIN {marker}\n", encoding="utf-8")
+    (dirpath / "runtime" / "node").mkdir(parents=True, exist_ok=True)
+    (dirpath / "runtime" / "node" / "node.exe").write_bytes(b"MZ-fake-node-" + version.encode())
     (dirpath / "version.json").write_text(json.dumps({"version": version, "build": "2026-12-25"}), encoding="utf-8")
     (dirpath / "创芯内容台.exe").write_bytes(b"MZ-fake-exe-" + version.encode())
 
@@ -52,9 +59,12 @@ def main() -> int:
     try:
         target = tmp / "target"
         (target / "workspace" / "data").mkdir(parents=True)
-        (target / "engine" / "autoclip").mkdir(parents=True)
+        (target / "engine" / "maitian" / "src").mkdir(parents=True)
+        (target / "engine" / "maitian" / "data").mkdir(parents=True)
         (target / "workspace" / "data" / "keep.txt").write_text("用户数据不能动", encoding="utf-8")
-        (target / "engine" / "autoclip" / "keep.txt").write_text("引擎不能动", encoding="utf-8")
+        (target / "engine" / "maitian" / "src" / "hub.mjs").write_text("// HUB OLD\n", encoding="utf-8")
+        (target / "engine" / "maitian" / "config.json").write_text('{"local": 1}', encoding="utf-8")
+        (target / "engine" / "maitian" / "data" / "hub.db").write_text("本机采集数据", encoding="utf-8")
         old = tmp / "old"
         make_pkg(old, "0.1.0", "OLD")
         shutil.copytree(old / "app", target / "app")
@@ -73,19 +83,25 @@ def main() -> int:
         assert p.returncode == 0, p.stdout.decode("utf-8", "replace")
         assert json.loads((target / "version.json").read_text(encoding="utf-8"))["version"] == "0.1.0"
 
-        # 2) 正常更新：文件替换、workspace/engine 保留、旧版进 rollback
+        # 2) 正常更新：文件替换、engine/runtime 随包更新、engine 本机配置与数据保留、workspace 不动
         p = run_updater(z_ok, target, rollback)
         assert p.returncode == 0, p.stdout.decode("utf-8", "replace")
         assert json.loads((target / "version.json").read_text(encoding="utf-8"))["version"] == "0.2.0"
         assert "NEW" in (target / "app" / "index.html").read_text(encoding="utf-8")
         assert "NEW" in (target / "core" / "mod.py").read_text(encoding="utf-8")
         assert (target / "workspace" / "data" / "keep.txt").read_text(encoding="utf-8") == "用户数据不能动"
-        assert (target / "engine" / "autoclip" / "keep.txt").read_text(encoding="utf-8") == "引擎不能动"
+        assert "NEW" in (target / "engine" / "maitian" / "src" / "hub.mjs").read_text(encoding="utf-8")
+        assert (target / "engine" / "maitian" / "plugin" / "lib" / "publish.js").exists()
+        assert (target / "runtime" / "node" / "node.exe").exists()
+        assert (target / "engine" / "maitian" / "config.json").read_text(encoding="utf-8") == '{"local": 1}', "本机 config.json 应保留"
+        assert (target / "engine" / "maitian" / "data" / "hub.db").read_text(encoding="utf-8") == "本机采集数据", "本机采集数据应保留"
         rb = list(rollback.glob("0.1.0_*"))
         assert rb and (rb[0] / "app" / "index.html").exists(), "旧版未备份到 rollback"
         st = json.loads((target / "workspace" / "updates" / "state.json").read_text(encoding="utf-8"))
         assert st["applied"] == "0.2.0"
-        print("PASS 1 正常包：覆盖 + 保留 workspace/engine + 备份旧版")
+        man = json.loads((rb[0] / "manifest.json").read_text(encoding="utf-8"))
+        assert "engine/maitian/config.json" in (man.get("preserved") or []), man
+        print("PASS 1 正常包：覆盖 + engine/runtime 随包更新 + 保留本机配置/数据 + workspace 不动 + 备份旧版")
 
         # 3) 坏包（篡改内容）：拒绝且文件不变
         bad = tmp / "bad.zip"

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__
 from . import audio, visual
+from . import aiguard
 from . import config as cfgmod
 from . import db, engines, maitian, materials, media_server, metrics, packer, paths, pipeline, qc, scheduler, scripts, topics, updater
 
@@ -91,9 +92,11 @@ class Api:
         self._tray = None
         db.init_db()
         media_server.start_media_server()
-        # 启动即扫描一次素材（幂等，增量）
+        # 首次启动自动就绪：麦田配置（只读采集）+ 内嵌发布助手；再扫描一次素材（幂等，增量）
         try:
-            materials.scan(cfgmod.load_config())
+            cfg = cfgmod.load_config()
+            maitian.ensure_setup(cfg)
+            materials.scan(cfg)
         except Exception:
             pass
 
@@ -135,6 +138,8 @@ class Api:
             "video": {"enabled": visual.video_enabled(cfg), "provider": vd.get("provider", ""), "model": vd.get("model", "")},
             "tts": {"enabled": audio.tts_enabled(cfg), "model": tts.get("model", ""), "voice": tts.get("voice", "")},
             "policy": vis.get("material_policy") or "auto",
+            "guard": {"enabled": bool(aiguard.guard_cfg(cfg).get("enabled", True)), "confirm_before_run": bool(aiguard.guard_cfg(cfg).get("confirm_before_run", False)),
+                      "used": aiguard.used_today(cfg)},
         }
 
     def _content_ui(self, row: dict) -> dict:
@@ -200,11 +205,12 @@ class Api:
             },
             "api_status": self._api_status(cfg),
             "maitian_job": maitian.job_state(),
+            "ai_usage": aiguard.summary(cfg),
         }
 
     def today(self) -> dict:
         day = db.today()
-        return {"day": day, "contents": self._today_contents(day), "summary": metrics.summary()}
+        return {"day": day, "contents": self._today_contents(day), "summary": metrics.summary(), "ai_usage": aiguard.summary(cfgmod.load_config())}
 
     def calendar(self, days: int = 14) -> dict:
         days = max(1, min(60, int(days)))
@@ -223,7 +229,7 @@ class Api:
 
     # ---------------- 流水线 ----------------
 
-    def run_pipeline(self, force: bool = True) -> dict:
+    def run_pipeline(self, force: bool = True, allow_ai: bool = True) -> dict:
         day = db.today()
         if pipeline.snapshot().get("running"):
             return {"ok": False, "error": "流水线正在运行中"}
@@ -231,7 +237,7 @@ class Api:
             n = db.one("SELECT COUNT(*) n FROM contents WHERE day=?", (day,))["n"]
             if n:
                 return {"ok": True, "skipped": True, "message": "今日已有内容"}
-        res = pipeline.start(day=day, force=bool(force), trigger="manual")
+        res = pipeline.start(day=day, force=bool(force), trigger="manual", allow_ai=bool(allow_ai))
         if res.get("ok"):
             db.kv_set("auto_day", day) if not force else None
         return res
@@ -308,6 +314,7 @@ class Api:
         for label, fp in [
             ("成片", paths.workspace() / (c.get("video_path") or "_none_")),
             ("封面", paths.workspace() / (c.get("cover_path") or "_none_")),
+            ("字幕 SRT", td / "subtitles.srt"),
             ("发布包", td / "发布包.md"),
             ("文案 JSON", td / "copy.json"),
             ("逐项清单", td / "checklist.md"),
@@ -333,10 +340,10 @@ class Api:
             sub = outdir / f"c{c['id']:04d}_{safe}"
             sub.mkdir(parents=True, exist_ok=True)
             src_dir = paths.workspace() / "outbox" / c["day"] / f"c{c['id']:04d}"
-            for name in ("发布包.md", "copy.json", "checklist.md"):
+            for name in ("发布包.md", "copy.json", "checklist.md", "subtitles.srt"):
                 sp = src_dir / name
                 if sp.exists():
-                    shutil.copy2(sp, sub / name)
+                    shutil.copy2(sp, sub / ("字幕.srt" if name == "subtitles.srt" else name))
             if c.get("video_path"):
                 vp = paths.workspace() / c["video_path"]
                 if vp.exists():
@@ -361,6 +368,93 @@ class Api:
 
     def copy_text(self, text: str) -> dict:
         return {"ok": _set_clipboard(str(text))}
+
+    def copy_all(self, cid: int, platform: str = "") -> dict:
+        """整套复制：把某平台（或全部平台）的标题+正文+话题+首评拼成一段放进剪贴板，发布页一次粘贴。"""
+        c = db.one("SELECT * FROM contents WHERE id=?", (int(cid),))
+        if not c:
+            return {"ok": False, "error": "内容不存在"}
+        copy = db.jloads(c.get("copy_json") or "{}", {})
+        pfs = [platform] if platform else [p for p in ("douyin", "shipinhao", "xiaohongshu") if p in copy]
+        blocks = []
+        for pf in pfs:
+            cp = copy.get(pf) or {}
+            if not cp:
+                continue
+            meta = cfgmod.PLATFORMS.get(pf, {"name": pf})
+            blocks.append(
+                "\n".join(
+                    [
+                        f"【{meta['name']}】" if len(pfs) > 1 else "",
+                        f"标题：{cp.get('title', '')}",
+                        "",
+                        str(cp.get("body") or ""),
+                        "",
+                        f"话题：{cp.get('hashtags', '')}",
+                        f"首评：{cp.get('first_comment', '')}",
+                    ]
+                ).strip()
+            )
+        if not blocks:
+            return {"ok": False, "error": "没有可复制的文案"}
+        text = "\n\n".join(blocks)
+        return {"ok": _set_clipboard(text), "chars": len(text), "platforms": pfs}
+
+    def publish_plan(self, day: str = "", save: bool = True) -> dict:
+        """发布排期清单：按内容给出建议发布时间（可改），可导出 Markdown。"""
+        day = day or db.today()
+        rows = db.q("SELECT * FROM contents WHERE day=? AND status IN ('ready','published') ORDER BY slot", (day,))
+        default_times = ["09:00", "12:30", "18:30", "21:00"]
+        items = []
+        for i, c in enumerate(rows):
+            copy = db.jloads(c.get("copy_json") or "{}", {})
+            plan_time = (c.get("plan_time") or "").strip() or default_times[min(i, len(default_times) - 1)]
+            items.append(
+                {
+                    "id": c["id"],
+                    "slot": c["slot"],
+                    "title": c["title"],
+                    "type": c["type"],
+                    "type_name": TYPE_NAMES.get(c["type"], "内容"),
+                    "biz": c.get("biz") or "",
+                    "status": c["status"],
+                    "plan_time": plan_time,
+                    "duration": c.get("duration") or 0,
+                    "platforms": [k for k in ("douyin", "shipinhao", "xiaohongshu") if k in copy],
+                    "published_at": c.get("published_at") or "",
+                }
+            )
+        path = ""
+        if save and rows:
+            out = paths.workspace() / "exports"
+            out.mkdir(parents=True, exist_ok=True)
+            p = out / f"发布排期_{day}.md"
+            pf_names = {"douyin": "抖音", "shipinhao": "视频号", "xiaohongshu": "小红书"}
+            lines = [f"# 发布排期清单 · {day}", "", "| 时间 | 编号 | 标题 | 形态 | 业务线 | 平台 | 状态 |", "|---|---|---|---|---|---|---|"]
+            for it in items:
+                pfn = "、".join(pf_names.get(k, k) for k in it["platforms"])
+                lines.append(
+                    f"| {it['plan_time']} | c{it['id']:04d} | {it['title'][:22]} | {it['type_name']} | {it['biz']} | {pfn} | {'已发布' if it['status'] == 'published' else '待发布'} |"
+                )
+            lines += [
+                "",
+                "## 每条发布步骤",
+                "1. 打开对应平台发布页，上传成片 / 图文卡（成片在 `outbox/<日期>/cXXXX/`，或点「导出今日全部」）",
+                "2. 今日发布页点「整套复制」粘贴标题、正文、话题；首评发布后补在评论区",
+                "3. 在平台发布页勾选 AI 生成 / AI 辅助创作声明",
+                "4. 回到「创芯内容台 → 今日发布」勾选 3 项并点「已发布 ✓」",
+                "",
+            ]
+            p.write_text("\n".join(lines), encoding="utf-8")
+            path = str(p)
+        return {"ok": True, "day": day, "items": items, "path": path}
+
+    def set_plan_time(self, cid: int, plan_time: str = "") -> dict:
+        t = str(plan_time or "").strip()
+        if t and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+            return {"ok": False, "error": "时间格式应为 HH:MM"}
+        db.ex("UPDATE contents SET plan_time=?, updated_at=? WHERE id=?", (t, db.now(), int(cid)))
+        return {"ok": True, "page": self.publish_plan("", save=True)}
 
     def export_download(self, cid: int, what: str = "video") -> dict:
         c = db.one("SELECT * FROM contents WHERE id=?", (cid,))
@@ -441,20 +535,23 @@ class Api:
                     ctype = "clip" if (t["status"] == "candidate" and clip_srcs and not prefer_ai) else "theme"
             if not note:
                 if ctype == "clip" and clip_srcs:
-                    h = int(hashlib.md5(f"{day}-{t['title']}".encode("utf-8")).hexdigest()[:6], 16) % len(clip_srcs)
-                    mat = clip_srcs[h]
-                    note = f"随机匹配素材：{Path(mat['path']).name}（{int(float(mat['duration']))}s） · 顶部品牌条，不遮挡原片"
+                    mat, mnote = materials.pick_clip_source(
+                        clip_srcs, {"title": t["title"], "biz": t.get("biz", ""), "script": t.get("angle") or ""}, day, t["id"]
+                    )
+                    if mat:
+                        prefix = mnote + "：" if mnote else "轮换匹配素材："
+                        note = f"{prefix}《{Path(mat['path']).name}》（{int(float(mat['duration']))}s） · 顶部品牌条，不遮挡原片"
                 elif ctype == "theme":
                     if policy == "local":
                         note = "品牌模板成片（配乐） · 仅本地素材，不调用 AI 生成"
                     elif policy == "ai" and v_on:
-                        note = "AI 视频开场 + 品牌要点页（配乐）"
+                        note = "AI 视频开场 + 品牌要点页（配乐 · 附 SRT 字幕）"
                     elif v_on:
-                        note = "品牌模板成片（配乐） · 可接 AI 视频开场"
+                        note = "品牌模板成片（配乐 · 附 SRT 字幕） · 可接 AI 视频开场"
                     elif im_on:
-                        note = "品牌模板成片（配乐） · 封面与要点页可用 AI 配图"
+                        note = "品牌模板成片（配乐 · 附 SRT 字幕） · 封面与要点页可用 AI 配图"
                     else:
-                        note = "品牌模板成片（配乐）"
+                        note = "品牌模板成片（配乐 · 附 SRT 字幕）"
                 elif ctype == "card":
                     note = "小红书 3 张图文卡" + (" · 仅本地模板" if policy == "local" else (" · 封面可用 AI 配图" if im_on else ""))
                 elif ctype == "clip":
@@ -468,7 +565,7 @@ class Api:
         sel = [t for t in items if t["status"] == "selected" and not t["used"]]
         used = [t for t in items if t["used"]]
         has_content = db.one("SELECT COUNT(*) n FROM contents WHERE day=?", (day,))["n"] > 0
-        return {"day": day, "items": items, "selected": len(sel), "used": len(used), "has_content": has_content}
+        return {"day": day, "items": items, "selected": len(sel), "used": len(used), "has_content": has_content, "weights": topics.biz_weights()}
 
     def regenerate_topics(self) -> dict:
         day = db.today()
@@ -537,6 +634,7 @@ class Api:
         except Exception:  # noqa: BLE001
             mt = {}
         return {"summary": metrics.summary(), "rows": metrics.content_rows(30), "report": rep, "has_report": bool(rep),
+                "insights": metrics.insights(30),
                 "sources": metrics.sources(), "maitian": {"ready": mt.get("ready"), "initialized": mt.get("initialized"), "last_collect": mt.get("last_collect", ""), "import": mt.get("import", {})}}
 
     def import_metrics(self) -> dict:
@@ -667,6 +765,7 @@ class Api:
             "config": self._public_config(cfg),
             "engines": engines.engine_status(cfg),
             "update": updater.state_for_ui(cfg),
+            "ai_usage": aiguard.summary(cfg),
             "system": {
                 "version": __version__,
                 "current_version": updater.current_version(),
@@ -752,8 +851,20 @@ class Api:
             merged.update(tts)
             if merged.get("enabled") and not (merged.get("base_url") and merged.get("api_key")):
                 return {"ok": False, "error": "启用旁白配音前需要填写 Base URL 与 API Key"}
+        ag = patch.get("ai_guard")
+        if isinstance(ag, dict):
+            clean_ag: dict = {
+                "enabled": bool(ag.get("enabled", True)),
+                "confirm_before_run": bool(ag.get("confirm_before_run", False)),
+            }
+            for k in ("daily_llm", "daily_image", "daily_video", "daily_tts"):
+                try:
+                    clean_ag[k] = max(0, min(1000, int(ag.get(k, 0))))
+                except Exception:
+                    clean_ag[k] = 0
+            patch["ai_guard"] = clean_ag
         # 只接受已知配置键
-        allowed = {"llm", "visual", "tts", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
+        allowed = {"llm", "visual", "tts", "ai_guard", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
         clean = {k: v for k, v in patch.items() if k in allowed}
         old = cfgmod.load_config()
         cfg = cfgmod.merge_and_save(clean)
@@ -761,6 +872,11 @@ class Api:
             want = bool(clean["desktop"].get("autostart", old.get("desktop", {}).get("autostart", False)))
             if want != self._get_autostart():
                 self._set_autostart(want)
+        return {"ok": True, "page": self.settings_page()}
+
+    def reset_ai_usage(self) -> dict:
+        """清空今日 AI 调用台账（仅重置计数，方便测试或误操作后恢复）。"""
+        aiguard.reset_today()
         return {"ok": True, "page": self.settings_page()}
 
     # ---------------- 更新 ----------------

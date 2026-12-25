@@ -9,8 +9,10 @@
   dist/创芯内容台/创芯内容台.exe        主程序
   dist/创芯内容台/updater.exe           独立更新器
   dist/创芯内容台/_internal/           PyInstaller 运行时（含 core、app/web 界面资源）
+  dist/创芯内容台/engine/maitian/      麦田只读采集源码 + 内置发布助手
+  dist/创芯内容台/runtime/node/        便携 Node 运行时（免安装）
   dist/创芯内容台/version.json
-然后运行：python scripts/release.py  生成更新包 zip。
+然后运行：python scripts/release.py  生成更新包 zip（已含 engine 与 runtime，同事解压即用）。
 """
 from __future__ import annotations
 
@@ -46,6 +48,44 @@ def copy_docs(app_dir: Path) -> None:
     for name in ("README.md",):
         if (ROOT / name).exists():
             shutil.copy2(ROOT / name, app_dir / name)
+
+
+def copy_runtime(app_dir: Path, py: str) -> None:
+    """复制便携 Node 运行时（缺失时自动下载），让麦田采集免装 Node。"""
+    src = ROOT / "runtime" / "node"
+    if not (src / "node.exe").exists():
+        print("[build] 未找到 runtime/node/node.exe，自动下载…", flush=True)
+        subprocess.run([py, str(ROOT / "scripts" / "fetch_runtime.py")], cwd=str(ROOT))
+    dst = app_dir / "runtime" / "node"
+    if dst.exists():
+        shutil.rmtree(dst)
+    if (src / "node.exe").exists():
+        dst.mkdir(parents=True, exist_ok=True)
+        for name in ("node.exe", "LICENSE"):
+            if (src / name).exists():
+                shutil.copy2(src / name, dst / name)
+        print(f"[build] 已内置 Node 运行时：{dst / 'node.exe'}")
+    else:
+        print("[build] 警告：缺少 Node 运行时，麦田采集需系统已装 Node ≥ 22.5", flush=True)
+
+
+def copy_maitian(app_dir: Path) -> None:
+    """复制麦田只读采集源码 + 内置发布助手（不含本机 config.json 与 data/，首次启动自动生成）。"""
+    src = ROOT / "engine" / "maitian"
+    if not (src / "src" / "hub.mjs").exists():
+        print("[build] 警告：缺少 engine/maitian 源码，跳过", flush=True)
+        return
+    dst = app_dir / "engine" / "maitian"
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in ("src", "scripts", "plugin"):
+        if (src / name).is_dir():
+            shutil.copytree(src / name, dst / name)
+    for name in ("package.json", "config.example.json", "LICENSE", "README.md"):
+        if (src / name).exists():
+            shutil.copy2(src / name, dst / name)
+    print(f"[build] 已内置麦田只读采集 + 发布助手：{dst}")
 
 
 def main() -> int:
@@ -91,8 +131,10 @@ def main() -> int:
     if not app_dir.exists():
         raise SystemExit("未找到打包产物目录：" + str(app_dir))
 
-    # 3) 组装：loose core + updater.exe + version.json
+    # 3) 组装：docs + updater.exe + version.json + 内置运行时/麦田源码（开箱即用）
     copy_docs(app_dir)
+    copy_runtime(app_dir, py)
+    copy_maitian(app_dir)
     shutil.copy2(updater_out / "updater.exe", app_dir / "updater.exe")
     vf = ROOT / "version.json"
     if not vf.exists():

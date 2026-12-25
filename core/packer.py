@@ -55,6 +55,8 @@ def build(cont: dict) -> dict:
         media_lines.append(f"- 图文卡：{len(cards)} 张（1080×1440，`cards/`）")
     if cont.get("cover_path"):
         media_lines.append(f"- 封面：`{Path(cont['cover_path']).name}`")
+    if (d / "subtitles.srt").exists():
+        media_lines.append("- 字幕：`subtitles.srt`（SRT，画面与旁白逐句对齐）")
     if cont.get("source_note"):
         media_lines.append(f"- 素材：{cont['source_note']}")
 
@@ -127,6 +129,16 @@ def write_weekly(day: str, data: dict) -> Path:
         )
     if not data.get("rows"):
         lines.append("| - | 暂无数据 | - | 0 | 0 | 0 | 0 |")
+    biz_rows = data.get("biz_rows") or []
+    lines += ["", "## 业务线表现（近 7 天）", "", "| 业务线 | 内容数 | 播放 | 均播 | 点赞 | 线索 |", "|---|---:|---:|---:|---:|---:|"]
+    for r in biz_rows:
+        lines.append(
+            f"| {r.get('biz', '')} | {r.get('n', 0)} | {r.get('plays', 0)} | {r.get('avg_plays', 0)} | {r.get('likes', 0)} | {r.get('leads', 0)} |"
+        )
+    if not biz_rows:
+        lines.append("| - | 暂无回流数据 | - | - | - | - |")
+    for a in data.get("advice") or []:
+        lines.append(f"- {a}")
     lines += ["", "> 数据来自 workspaces/data/ops.sqlite 的 metrics 表（麦田只读采集或 CSV 导入）。", ""]
     p.write_text("\n".join(lines), encoding="utf-8")
     return p
