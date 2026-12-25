@@ -103,6 +103,7 @@ def default_config() -> dict:
             "timeout": 60,
         },
         "visual": {
+            "material_policy": "auto",  # auto：本地素材优先、AI 增强；local：只用本地素材；ai：优先 AI 生成素材
             "image": {
                 "enabled": False, "provider": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-image-1", "api_key": "",
                 "size": "1024x1536", "path": "/images/generations", "extra_json": "", "response_path": "", "timeout": 150,
@@ -189,6 +190,8 @@ def _migrate_visual(cfg: dict) -> None:
         img.setdefault("path", "/images/generations")
     for k in legacy_keys:
         vis.pop(k, None)
+    if vis.get("material_policy") not in ("auto", "local", "ai"):
+        vis["material_policy"] = "auto"
     if not isinstance(vis.get("video"), dict):
         vis["video"] = {}
     if not isinstance(cfg.get("tts"), dict):

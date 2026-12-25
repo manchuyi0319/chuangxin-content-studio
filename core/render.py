@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 from pathlib import Path
@@ -173,6 +174,49 @@ def make_overlay(content: dict, out_png: Path) -> Path:
     for ln in sub_lines:
         d.text((84, sy), ln, font=f_sub, fill=(198, 214, 234, 235))
         sy += 38
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_png)
+    return out_png
+
+
+CLIP_BAND = 132  # 素材切片顶部品牌条高度；这条以内只放品牌与 AI 标识，下方原片区域零叠加
+
+
+def make_clip_overlay(content: dict, out_png: Path) -> Path:
+    """真实素材切片专用叠加层：只在顶部品牌条放 logo / 品牌名 / AI 标识，原片区域完全透明。
+
+    原片自带的硬字幕（多在底部 70%–80%）、台标（常在四角）与水印（右下）全部原样保留，不可被遮挡。
+    """
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # 顶部品牌条：深藏青 → 品牌蓝的横向渐变 + 橙色细线收边
+    band = Image.new("RGBA", (W, CLIP_BAND), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(band)
+    for x in range(W):
+        t = x / (W - 1)
+        bd.line([(x, 0), (x, CLIP_BAND - 4)], fill=(int(9 - 6 * t), int(22 + 34 * t), int(42 + 78 * t), 255))
+    bd.rectangle((0, 0, 132, 4), fill=ORANGE + (255,))
+    bd.rectangle((0, CLIP_BAND - 4, W, CLIP_BAND), fill=(255, 255, 255, 52))
+    img.alpha_composite(band)
+
+    # 左侧：白底小胶囊 + logo + 品牌名（整体贴条带下半部，顶部 48px 留给手机状态栏）
+    d = ImageDraw.Draw(img)
+    cy = 94
+    d.rounded_rectangle((40, cy - 30, 104, cy + 30), radius=30, fill=(255, 255, 255, 244))
+    _paste_logo_mark(img, (52, cy - 20), 40)
+    d = ImageDraw.Draw(img)
+    d.text((118, cy - 27), "湖南创芯", font=_font(29, True), fill=WHITE + (255,))
+    d.text((119, cy + 8), "AIGC 内容基地", font=_font(18, False), fill=(196, 214, 236, 240))
+
+    # 右侧：AI 标识（法规要求，常显且清晰）
+    f_ai = _font(25, True)
+    text = "AI 生成"
+    tw = int(d.textlength(text, font=f_ai))
+    bw, bh = tw + 46 + 24, 52
+    x0, y0 = W - 40 - bw, cy - bh // 2
+    d.rounded_rectangle((x0, y0, x0 + bw, y0 + bh), radius=bh // 2, fill=(255, 255, 255, 30), outline=(255, 255, 255, 78), width=2)
+    d.ellipse((x0 + 20, cy - 6, x0 + 32, cy + 6), fill=ORANGE + (255,))
+    d.text((x0 + 46, cy - 17), text, font=f_ai, fill=WHITE + (255,))
+
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_png)
     return out_png
@@ -792,9 +836,12 @@ def _run_ff(args: list[str], timeout: int = 900) -> tuple[int, str]:
     return engines.run([engines.ffmpeg_bin()] + args, timeout=timeout)
 
 
-def encode_clip(source: str, overlay: Path, out_mp4: Path, start: float, dur: float, bgm: Path | None = None) -> tuple[bool, str]:
-    """素材切片 + 统一叠加层；原片无音轨或传入 bgm 时用配乐补音轨。"""
+def encode_clip(source: str, overlay: Path, out_mp4: Path, start: float, dur: float, bgm: Path | None = None, band: int = CLIP_BAND) -> tuple[bool, str]:
+    """素材切片：原片**完整**居中显示在顶部品牌条下方（四周用原片本身的虚化画面填充），
+    叠加层只落在顶部品牌条内 —— 原片的硬字幕、台标、水印一律不遮挡、不裁切。
+    原片无音轨或传入 bgm 时用配乐补音轨。"""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    fg_h = H - band
     args = [
         "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", source,
@@ -802,12 +849,14 @@ def encode_clip(source: str, overlay: Path, out_mp4: Path, start: float, dur: fl
     ]
     if bgm is not None:
         args += ["-i", str(bgm)]
-    args += [
-        "-filter_complex",
-        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=30,format=yuv420p[bg];"
-        f"[bg][1:v]overlay=0:0:shortest=1,format=yuv420p[v]",
-        "-map", "[v]",
-    ]
+    fc = (
+        "[0:v]split=2[src][bgs];"
+        "[bgs]scale=272:480:force_original_aspect_ratio=increase,crop=272:480,boxblur=14:2,scale=1080:1920,eq=brightness=-0.22:saturation=0.82[bg];"
+        f"[src]scale={W}:{fg_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30,format=yuv420p[fg];"
+        f"[bg][fg]overlay=(W-w)/2:{band}:shortest=1[b1];"
+        "[b1][1:v]overlay=0:0:shortest=1,format=yuv420p[v]"
+    )
+    args += ["-filter_complex", fc, "-map", "[v]"]
     if bgm is not None:
         args += ["-map", "2:a", "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}"]
     else:
@@ -916,6 +965,136 @@ def _ai_video_prompt(content: dict, st: dict) -> str:
     )
 
 
+def _silence_pauses(path: str, start: float, dur: float) -> list[tuple[float, float]]:
+    """用 silencedetect 找语句停顿（静音区间），返回局部时间 (start, end) 列表。"""
+    try:
+        rc, out = _run_ff([
+            "-hide_banner", "-nostats", "-ss", f"{max(0.0, start):.2f}", "-t", f"{dur:.2f}", "-i", path,
+            "-vn", "-af", "silencedetect=noise=-32dB:d=0.28", "-f", "null", "-",
+        ], timeout=240)
+    except Exception:  # noqa: BLE001
+        return []
+    if rc != 0 or "silence_" not in out:
+        return []
+    res: list[tuple[float, float]] = []
+    cur = None
+    for line in out.splitlines():
+        m = re.search(r"silence_(start|end):\s*(-?[\d.]+)", line)
+        if not m:
+            continue
+        t = max(0.0, float(m.group(2)))
+        if m.group(1) == "start":
+            cur = t
+        elif cur is not None:
+            if 0.0 <= t - cur <= 3.0:
+                res.append((cur, t))
+            cur = None
+    if cur is not None and dur - cur > 0.2:
+        res.append((cur, dur))
+    return res
+
+
+def _audio_valleys(path: str, start: float, dur: float) -> list[float]:
+    """检测音频能量谷底（换气 / 句间停顿），返回局部时间点（秒）。纯标准库解码 PCM 算 RMS，不依赖 numpy。"""
+    import array
+    import math
+    import statistics
+    import subprocess
+    import tempfile
+    import wave
+
+    tmp = Path(tempfile.gettempdir()) / f"cx_valley_{abs(hash((path, round(start, 1), round(dur, 1)))) % 100000000}.wav"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if __import__("os").name == "nt" else 0
+    try:
+        subprocess.run(
+            [engines.ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "quiet",
+             "-ss", f"{max(0.0, start):.2f}", "-t", f"{dur:.2f}", "-i", path,
+             "-vn", "-ac", "1", "-ar", "16000", str(tmp)],
+            timeout=150, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+        )
+        with wave.open(str(tmp), "rb") as w:
+            data = array.array("h")
+            data.frombytes(w.readframes(w.getnframes()))
+        tmp.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return []
+    if len(data) < 16000:
+        return []
+    step = 1280  # 80ms 一帧
+    prof = []
+    for i in range(0, len(data) - step + 1, step):
+        seg = data[i:i + step:2]
+        prof.append(math.sqrt(sum(x * x for x in seg) / max(1, len(seg))))
+    if len(prof) < 14:
+        return []
+    out: list[float] = []
+    last = -9.0
+    w = 6  # ±0.48s 邻域
+    for i in range(w, len(prof) - w):
+        v = prof[i]
+        loc = prof[max(0, i - 20):i + 21]
+        if v > min(prof[i - w:i]) or v > min(prof[i + 1:i + 1 + w]):
+            continue
+        if v >= statistics.mean(loc) * 0.55 or v >= statistics.median(prof[i - w:i + 1 + w]) * 0.75:
+            continue
+        t = (i + 0.5) * 0.08
+        if t - last >= 0.7:
+            out.append(round(t, 2))
+            last = t
+    return out
+
+
+def _scene_cuts(path: str, start: float, dur: float) -> list[float]:
+    """镜头切换点（局部时间），用于让切入切出落在换镜头处，不切半句/半镜头。"""
+    try:
+        rc, out = _run_ff(["-hide_banner", "-nostats", "-ss", f"{max(0.0, start):.2f}", "-t", f"{dur:.2f}", "-i", path,
+                           "-an", "-vf", "select='gt(scene,0.22)',showinfo", "-f", "null", "-"], timeout=240)
+    except Exception:  # noqa: BLE001
+        return []
+    if rc != 0:
+        return []
+    return [round(float(x), 2) for x in re.findall(r"pts_time:([\d.]+)", out)]
+
+
+def _clip_window(src_path: str, src_dur: float, dur: float, day: str, cid: int) -> tuple[float, float, bool]:
+    """切片取景：随机候选点 → 吸附到附近的句间停顿（音频能量谷底 / 静音 / 镜头切换），
+    开始与结尾都尽量落在自然停顿处，避免从半句话切起、把一句话切断导致「话音不同步」。
+    返回 (start, dur, snapped)。"""
+    max_start = max(0.0, float(src_dur) - dur - 1.0)
+    if max_start <= 1.0:
+        return 0.0, max(1.0, min(dur, float(src_dur) or dur)), False
+    h = int(hashlib.md5(f"{day}-{cid}-off".encode()).hexdigest()[:6], 16)
+    cand = 2.5 + (h % max(1, int(max_start - 2.5)))
+    win_from = max(0.5, cand - 6.0)
+    win_len = min(dur + 16.0, float(src_dur) - win_from - 0.1)
+    points: list[float] = []
+    try:
+        points += [win_from + a + (b - a) / 2.0 for a, b in _silence_pauses(src_path, win_from, win_len) if 0.2 <= (b - a) <= 2.6]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        points += [win_from + t for t in _audio_valleys(src_path, win_from, win_len)]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        points += [win_from + t for t in _scene_cuts(src_path, win_from, win_len)]
+    except Exception:  # noqa: BLE001
+        pass
+    starts = [p for p in points if 1.0 <= p <= max_start and abs(p - cand) <= 5.0]
+    if not starts:
+        return round(cand, 2), dur, False
+    s = min(starts, key=lambda p: abs(p - cand))
+    end_pts = [p for p in points if 15.0 <= (p - s) <= 28.0 and abs(p - (s + dur)) <= 3.5]
+    if end_pts:
+        e = min(end_pts, key=lambda p: abs(p - (s + dur)))
+        return round(s, 2), round(e - s, 2), True
+    return round(s, 2), dur, True
+
+
 def render_content(cid: int, cfg: dict | None = None) -> dict:
     """渲染一条内容（按 type 分流），返回需写回 contents 表的数据。"""
     cfg = cfg or cfgmod.load_config()
@@ -930,18 +1109,24 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
     overlay = make_overlay(content, cdir / "overlay.png")
     ctype = row["type"]
     result: dict = {"ok": True, "type_used": ctype}
+    policy = str((cfg.get("visual") or {}).get("material_policy") or "auto").lower()
+    # 素材策略 local：完全不用 AI 生成素材（不调视频/图像接口，只用本地素材与模板）
+    cfg_eff = cfg
+    if policy == "local" and (visual.image_enabled(cfg) or visual.video_enabled(cfg)):
+        cfg_eff = copy.deepcopy(cfg)
+        cfg_eff["visual"]["image"]["enabled"] = False
+        cfg_eff["visual"]["video"]["enabled"] = False
     try:
         if ctype == "clip":
             srcs = materials.find_clip_sources(cfg)
-            if not srcs:
+            prefer_ai = policy == "ai" and (visual.video_enabled(cfg) or visual.image_enabled(cfg))
+            if not srcs or prefer_ai:
                 ctype = "theme"
             else:
                 idx = (int(hashlib.md5(f"{row['day']}-{cid}".encode()).hexdigest()[:6], 16)) % len(srcs)
                 src = srcs[idx]
                 dur = 22.0
-                max_start = max(0.0, float(src["duration"]) - dur - 4.0)
-                h = int(hashlib.md5(f"{row['day']}-{cid}-off".encode()).hexdigest()[:6], 16)
-                start = 2.0 + (h % int(max_start + 1)) if max_start > 1 else 0.0
+                start, dur, snapped = _clip_window(src["path"], float(src.get("duration") or 0), dur, row["day"], cid)
                 out = cdir / "video.mp4"
                 bgm = None
                 try:
@@ -950,11 +1135,17 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                         bgm = audio.make_bgm(cdir / "bgm.wav", dur, seed=f"{row['day']}-{cid}-clip", mood=0)
                 except Exception:
                     bgm = None
-                ok, log = encode_clip(src["path"], overlay, out, start, dur, bgm=bgm)
+                clip_overlay = make_clip_overlay(content, cdir / "clip_overlay.png")
+                ok, log = encode_clip(src["path"], clip_overlay, out, start, dur, bgm=bgm)
                 if not ok:
                     # 内置失败时退化为主题成片，保证当日不断供
                     ctype = "theme"
                 else:
+                    note = f"切片来源：{Path(src['path']).name} @ {start:.1f}s（{dur:.1f}s）"
+                    if snapped:
+                        note += " · 切点已对齐停顿"
+                    if bgm is not None:
+                        note += " · 原片无音轨已补配乐"
                     result.update(
                         type_used="clip",
                         video_path=_rel(out),
@@ -963,16 +1154,16 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                         width=W,
                         height=H,
                         material_ids=[src["id"]],
-                        source_note=f"切片来源：{Path(src['path']).name} @ {start:.1f}s" + (" · 原片无音轨已补配乐" if bgm else ""),
+                        source_note=note,
                     )
-                    # 封面：从成片真实画面抽一帧（已烘焙叠加层），抽帧失败再用叠加层兜底
+                    # 封面：从成片真实画面抽一帧（已含顶部品牌条），抽帧失败再用叠加层兜底
                     cov = cdir / "cover.jpg"
                     if not _extract_cover(out, cov, 1.0):
-                        Image.open(overlay).convert("RGB").save(cov, "JPEG", quality=90)
+                        Image.open(clip_overlay).convert("RGB").save(cov, "JPEG", quality=90)
                     result["cover_path"] = _rel(cov)
         if ctype == "theme":
             st, variant = _pick_style(content)
-            vc = visual.video_cfg(cfg)
+            vc = visual.video_cfg(cfg_eff)
             ai_intro = None
             ai_note = ""
             ai_dur = 5.0
@@ -980,7 +1171,7 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                 ai_dur = max(3.0, min(10.0, float(vc.get("duration") or 5)))
             except Exception:
                 ai_dur = 5.0
-            if visual.video_enabled(cfg):
+            if visual.video_enabled(cfg_eff):
                 ai_raw = cdir / "ai_broll.mp4"
                 try:
                     if ai_raw.exists():
@@ -998,7 +1189,7 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                 else:
                     ai_note = f"AI 视频生成未成功，已回退模板（{str(vmsg)[:50]}）"
             include_cover = ai_intro is None
-            slides = make_slides(content, cdir / "slides", cfg, include_cover=include_cover)
+            slides = make_slides(content, cdir / "slides", cfg_eff, include_cover=include_cover)
             # 旁白先合成，时长不够则拉长每页停留，确保旁白完整
             voice = audio.prepare_voice(cfg, content, cdir / "audio")
             per = 4.0
@@ -1032,6 +1223,8 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
             if ai_intro is not None:
                 parts.append("AI 视频开场")
             parts.append("配乐+旁白" if voice.get("ok") else "配乐")
+            if policy == "local":
+                parts.append("仅本地素材")
             if ai_note:
                 parts.append(ai_note)
             result.update(
@@ -1046,7 +1239,7 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                 source_note=" · ".join(parts),
             )
         if ctype == "card":
-            cards = make_cards(content, cdir / "cards", cfg)
+            cards = make_cards(content, cdir / "cards", cfg_eff)
             cov = cdir / "cover.jpg"
             Image.open(cards[0]).convert("RGB").save(cov, "JPEG", quality=90)
             result.update(

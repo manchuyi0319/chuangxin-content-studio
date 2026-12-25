@@ -708,6 +708,7 @@ function renderDatasource() {
     ['Node.js', !!m.node, m.node ? esc(m.node_version || m.node) : '未检测到 Node（需要 ≥ 22.5）'],
     ['Chrome', !!m.chrome, m.chrome ? '已安装（专用浏览器用于只读采集）' : '未检测到 Chrome'],
     ['配置文件', !!m.initialized, m.initialized ? 'config.json 已就绪（只读采集模式）' : '尚未初始化，点上方按钮生成'],
+    ['发布助手', !!(m.plugin && m.plugin.present), (m.plugin && m.plugin.present) ? `已随程序内置 v${esc(m.plugin.version || '')}（本地插件 · 免装扩展）` : '缺少 engine/maitian/plugin'],
     ['采集数据库', !!m.db_exists, m.db_exists ? esc(m.db_path || '') : '尚无数据，采集一次后生成']
   ];
   const stepHtml = checks.map(([name, ok, detail]) => `<div class="ds-check ${ok ? 'ok' : 'no'}"><span class="ds-dot"></span><div><b>${name}</b><span>${detail}</span></div></div>`).join('');
@@ -742,6 +743,8 @@ function renderDatasource() {
     ['旁白配音', api.tts && api.tts.enabled, api.tts && (api.tts.model || '')]
   ].map(([name, on, model]) => `<div class="api-light ${on ? 'on' : ''}"><span class="ds-dot"></span><div><b>${name}</b><span>${on ? '已启用 · ' + esc(model || '') : '未启用（本地兜底）'}</span></div><button class="link-btn" data-goto-settings>去设置</button></div>`).join('');
 
+  const polKey = (api && api.policy) || 'auto';
+  const polLabel = polKey === 'local' ? '只用本地素材' : (polKey === 'ai' ? '优先 AI 生成' : '自动（本地素材优先 + AI 增强）');
   const backfillHtml = p.backfill_count > 0
     ? `<div class="notice-bar">${I.clock}<div><b>${p.backfill_count} 条已发布内容超过 24 小时暂无回流数据</b><span>${(p.backfill || []).map((x) => `《${esc(String(x.title || '').slice(0, 14))}》`).join('、')}</span></div></div>` : '';
 
@@ -775,7 +778,7 @@ function renderDatasource() {
         <div class="set-head">${I.db}<span>平台账号状态</span><span class="set-tag">只读 · 不发布</span></div>
         <div class="set-body">
           <div class="plat-list">${platRows}</div>
-          <div class="form-hint">首次流程：①「初始化麦田配置」→ ②「打开登录页」，在自动打开的专用 Chrome 里从应用商店添加 <b>麦田发布助手</b>（只用于读取页面数据），再扫码登录 抖音 / 小红书 / B站，完成后关闭该浏览器 → ③「体检登录态」→ ④「立即采集（只读）」。之后每天到点自动采集；CSV 导入始终可用。</div>
+          <div class="form-hint">首次流程：①「初始化麦田配置」→ ②「打开登录页」，在自动打开的专用 Chrome 里扫码登录 抖音 / 小红书 / B站（发布助手已随程序内置，无需去应用商店安装扩展）→ 关掉该浏览器 → ③「体检登录态」→ ④「立即采集（只读）」。之后每天到点自动采集；CSV 导入始终可用。</div>
         </div>
       </section>
 
@@ -789,6 +792,7 @@ function renderDatasource() {
             <button class="btn btn-sm" data-mt-dir="dir">${I.folder}<span>麦田目录</span></button>
             <button class="btn btn-sm" data-mt-dir="profile">${I.folder}<span>专用 Chrome 目录</span></button>
           </div>
+          <div class="form-hint">当前素材策略：<b>${polLabel}</b>（可在 设置 → 素材来源策略 修改）。出片时：本地素材够用优先切片；主题成片先试 AI 视频开场 / AI 配图，失败自动回退本地模板。</div>
           <div class="form-hint">红线：麦田只读取你已登录账号后台的作品播放 / 互动数据，不点击发布、不代填表、不保存平台密码；采集结果先落在麦田本机库，再同步进本应用看板。</div>
           ${S.dsLastOut ? `<div class="out-box"><div class="out-head"><b>${esc(S.dsLastOut.title || '最近操作输出')}</b><button class="link-btn" data-clear-ds-out>清除</button></div><pre>${esc(S.dsLastOut.text || '')}</pre></div>` : ''}
         </div>
@@ -927,6 +931,7 @@ function renderSettings() {
   const im = (cfg.visual && cfg.visual.image) || {};
   const vd = (cfg.visual && cfg.visual.video) || {};
   const tts = cfg.tts || {};
+  const visPolicy = (cfg.visual && cfg.visual.material_policy) || 'auto';
   setSub(`所有配置只存在本机 workspace/config.json · 不联网校验、不注册账号`);
   const engRows = (st.engines || []).map((e) => {
     const cls = e.ready ? 'ready' : (e.mode === '兜底' ? 'fallback' : '');
@@ -985,6 +990,18 @@ function renderSettings() {
           <div class="form-row"><span class="form-label">模型</span><input class="input" id="set-llm-model" value="${esc(cfg.llm.model || '')}" placeholder="deepseek-chat"></div>
           <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="set-llm-key" type="password" value="${esc(cfg.llm.api_key || '')}" placeholder="sk-…（只存本机）" autocomplete="off"></div>
           <div class="form-hint">不配置时走本地模板：文案、脚本、质检、渲染全部可用；配置后只增加「改写与推荐选题」，仍受同样的质检闸门约束。</div>
+        </div>
+      </section>
+
+      <section class="set-card">
+        <div class="set-head">${I.spark}<span>素材来源策略</span><span class="set-tag">本地素材 vs AI 生成</span></div>
+        <div class="set-body">
+          <div class="form-row"><span class="form-label">出片策略</span><select class="input" id="vis-policy">
+            <option value="auto" ${visPolicy === 'auto' ? 'selected' : ''}>自动（推荐）：有本地素材优先切片，主题成片叠加 AI 视频 / 配图</option>
+            <option value="local" ${visPolicy === 'local' ? 'selected' : ''}>只用本地素材：不调用 AI 生成（零成本、可离线出片）</option>
+            <option value="ai" ${visPolicy === 'ai' ? 'selected' : ''}>优先 AI 生成：第 1 条也用 AI 视频开场 + 模板（需先启用下面任一）</option>
+          </select></div>
+          <div class="form-hint">选题池与今日发布页会实时显示每条「预计形态」。一键出片：今日发布 → 重跑流水线（或到点自动跑）。AI 生成失败自动回退本地素材与模板，不断供。</div>
         </div>
       </section>
 
@@ -1332,6 +1349,7 @@ async function saveSettings() {
       api_key: val('set-llm-key')
     },
     visual: {
+      material_policy: val('vis-policy') || 'auto',
       image: {
         enabled: chk('im-enabled'), provider: val('im-provider') || 'openai', base_url: val('im-base'), model: val('im-model'),
         api_key: val('im-key'), size: val('im-size') || '1024x1536', path: val('im-path') || '/images/generations',

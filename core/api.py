@@ -116,7 +116,7 @@ class Api:
         vd["access_key"] = "********" if vd.get("access_key") else ""
         vd["has_secret_key"] = bool(vd.get("secret_key"))
         vd["secret_key"] = "********" if vd.get("secret_key") else ""
-        out["visual"] = {"image": im, "video": vd}
+        out["visual"] = {"material_policy": vis.get("material_policy") or "auto", "image": im, "video": vd}
         tts = dict(cfg.get("tts", {}) or {})
         tts["has_key"] = bool(tts.get("api_key"))
         tts["api_key"] = "********" if tts.get("api_key") else ""
@@ -134,6 +134,7 @@ class Api:
             "image": {"enabled": visual.image_enabled(cfg), "provider": im.get("provider", ""), "model": im.get("model", "")},
             "video": {"enabled": visual.video_enabled(cfg), "provider": vd.get("provider", ""), "model": vd.get("model", "")},
             "tts": {"enabled": audio.tts_enabled(cfg), "model": tts.get("model", ""), "voice": tts.get("voice", "")},
+            "policy": vis.get("material_policy") or "auto",
         }
 
     def _content_ui(self, row: dict) -> dict:
@@ -421,6 +422,9 @@ class Api:
         order = {t["id"]: i for i, t in enumerate(sel)}
         clip_srcs = materials.find_clip_sources(cfg)
         v_on = visual.video_enabled(cfg)
+        im_on = visual.image_enabled(cfg)
+        policy = (cfg.get("visual") or {}).get("material_policy") or "auto"
+        prefer_ai = policy == "ai" and (v_on or im_on)
         for t in items:
             ctype, note = None, ""
             if t.get("content_id"):
@@ -431,17 +435,28 @@ class Api:
             if not ctype:
                 if t["status"] == "selected":
                     ctype = ["clip", "theme", "card"][order.get(t["id"], 0) % 3]
+                    if ctype == "clip" and prefer_ai:
+                        ctype = "theme"
                 else:
-                    ctype = "clip" if (t["status"] == "candidate" and clip_srcs) else "theme"
+                    ctype = "clip" if (t["status"] == "candidate" and clip_srcs and not prefer_ai) else "theme"
             if not note:
                 if ctype == "clip" and clip_srcs:
                     h = int(hashlib.md5(f"{day}-{t['title']}".encode("utf-8")).hexdigest()[:6], 16) % len(clip_srcs)
                     mat = clip_srcs[h]
-                    note = f"随机匹配素材：{Path(mat['path']).name}（{int(float(mat['duration']))}s）"
+                    note = f"随机匹配素材：{Path(mat['path']).name}（{int(float(mat['duration']))}s） · 顶部品牌条，不遮挡原片"
                 elif ctype == "theme":
-                    note = "品牌模板成片（配乐）" + (" · 可接 AI 视频开场" if v_on else "")
+                    if policy == "local":
+                        note = "品牌模板成片（配乐） · 仅本地素材，不调用 AI 生成"
+                    elif policy == "ai" and v_on:
+                        note = "AI 视频开场 + 品牌要点页（配乐）"
+                    elif v_on:
+                        note = "品牌模板成片（配乐） · 可接 AI 视频开场"
+                    elif im_on:
+                        note = "品牌模板成片（配乐） · 封面与要点页可用 AI 配图"
+                    else:
+                        note = "品牌模板成片（配乐）"
                 elif ctype == "card":
-                    note = "小红书 3 张图文卡"
+                    note = "小红书 3 张图文卡" + (" · 仅本地模板" if policy == "local" else (" · 封面可用 AI 配图" if im_on else ""))
                 elif ctype == "clip":
                     note = "素材库暂无可用切片源，将自动降级为模板成片"
             t["preview"] = {"type": ctype, "type_name": TYPE_NAMES.get(ctype, "内容"), "note": note}
@@ -717,7 +732,18 @@ class Api:
                                 return {"ok": False, "error": "可灵需要填写 Access Key + Secret Key（或 API Key）"}
                         elif not merged.get("api_key"):
                             return {"ok": False, "error": "启用 AI 视频前需要填写 API Key"}
-            patch["visual"] = {k: v for k, v in vis.items() if k in ("image", "video")}
+            pol = vis.get("material_policy")
+            if pol is not None:
+                if pol not in ("auto", "local", "ai"):
+                    return {"ok": False, "error": "素材策略只能是 auto / local / ai"}
+                if pol == "ai":
+                    im2 = dict(old_vis.get("image", {}) or {})
+                    im2.update(vis.get("image") or {})
+                    vd2 = dict(old_vis.get("video", {}) or {})
+                    vd2.update(vis.get("video") or {})
+                    if not (bool(im2.get("enabled")) or bool(vd2.get("enabled"))):
+                        return {"ok": False, "error": "素材策略选「优先 AI 生成」前，请先启用 AI 配图或 AI 视频"}
+            patch["visual"] = {k: v for k, v in vis.items() if k in ("image", "video", "material_policy")}
         tts = patch.get("tts")
         if isinstance(tts, dict):
             if tts.get("api_key") in ("********", None):

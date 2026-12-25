@@ -39,6 +39,52 @@ def _norm_dir(p: Path) -> str:
     return str(p).replace("\\", "/")
 
 
+def plugin_dir(d: Path | None = None) -> Path:
+    """内置的开源版「麦田发布助手」（Apache-2.0）解压目录。"""
+    return (d or dir_of()) / "plugin"
+
+
+def plugin_info(d: Path | None = None) -> dict:
+    """发布助手是否随程序内置：present 表示 plugin/lib/publish.js 存在，active 表示配置已切到本地插件模式。"""
+    d = d or dir_of()
+    pdir = plugin_dir(d)
+    ver = ""
+    try:
+        ver = str(json.loads((pdir / "manifest.json").read_text(encoding="utf-8")).get("version", "") or "")
+    except Exception:
+        pass
+    present = (pdir / "lib" / "publish.js").exists()
+    mode = ""
+    try:
+        mode = str(json.loads((d / "config.json").read_text(encoding="utf-8")).get("plugin", "") or "")
+    except Exception:
+        pass
+    return {"present": present, "version": ver, "dir": _norm_dir(pdir), "config_mode": mode, "active": bool(present and mode == "local")}
+
+
+def _patch_config_plugin(d: Path) -> bool:
+    """把已存在的麦田 config.json 切到内置插件（本地）模式；没有内置插件时不动。返回是否改动了文件。"""
+    pdir = plugin_dir(d)
+    dst = d / "config.json"
+    if not ((pdir / "lib" / "publish.js").exists() and dst.exists()):
+        return False
+    try:
+        c = json.loads(dst.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    want_dir = _norm_dir(pdir)
+    if c.get("plugin") == "local" and _norm_dir(Path(c.get("pluginDir") or "")) == want_dir:
+        return False
+    c["plugin"] = "local"
+    c["pluginDir"] = want_dir
+    try:
+        shutil.copy2(dst, dst.with_suffix(".json.bak"))
+        dst.write_text(json.dumps(c, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        return False
+    return True
+
+
 def dir_of(cfg: dict | None = None) -> Path:
     """定位麦田源码目录：优先配置，其次程序目录/engine、workspace/engine。"""
     cfg = cfg or cfgmod.load_config()
@@ -133,6 +179,7 @@ def status(cfg: dict | None = None) -> dict:
         "last_collect": "",
         "metrics_day": "",
         "import": {},
+        "plugin": plugin_info(d),
         "ready": False,
         "mode": "兜底",
         "error": "",
@@ -207,19 +254,29 @@ def init_config(cfg: dict | None = None, force: bool = False) -> dict:
     if not example.exists():
         return {"ok": False, "error": f"找不到麦田源码（{d}）"}
     if dst.exists() and not force:
-        return {"ok": True, "already": True, "message": "麦田配置已存在"}
+        patched = _patch_config_plugin(d)
+        msg = "麦田配置已存在" + ("（已切换到内置发布助手）" if patched else "")
+        return {"ok": True, "already": True, "patched": patched, "message": msg}
     try:
         ex = json.loads(example.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"读取示例配置失败：{e}"}
+    # 重写时保留已有网页口令，避免已保存的书签失效
+    old_key = ""
+    if dst.exists():
+        try:
+            old_key = str((json.loads(dst.read_text(encoding="utf-8")).get("web") or {}).get("key") or "")
+        except Exception:
+            old_key = ""
     for k in ("feishuWebhook", "site", "board", "tunnel", "nasUrl", "xHandle", "pluginDir", "extensionId"):
         ex.pop(k, None)
     profile = paths.workspace() / "maitian" / "chrome-profile"
     projects = paths.workspace() / "maitian" / "publish-projects"
     projects.mkdir(parents=True, exist_ok=True)
+    local_plugin = (plugin_dir(d) / "lib" / "publish.js").exists()
     ex.update({
         "name": "麦田（创芯内容台 · 只读采集）",
-        "plugin": "store",
+        "plugin": "local" if local_plugin else "store",
         "driver": "direct",
         "learnLinks": False,
         "chromePort": 9333,
@@ -231,15 +288,18 @@ def init_config(cfg: dict | None = None, force: bool = False) -> dict:
         "manual": ["douyin", "xhs", "bilibili", "channels"],
         "keepAlive": [],
         "accountTrafficAuto": False,
-        "web": {"port": 8787, "host": "127.0.0.1", "key": secrets.token_urlsafe(12)},
+        "web": {"port": 8787, "host": "127.0.0.1", "key": old_key or secrets.token_urlsafe(12)},
     })
+    if local_plugin:
+        ex["pluginDir"] = _norm_dir(plugin_dir(d))
     try:
         if dst.exists():
             shutil.copy2(dst, dst.with_suffix(".json.bak"))
         dst.write_text(json.dumps(ex, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"写入配置失败：{e}"}
-    return {"ok": True, "already": False, "message": "麦田配置已生成（只读采集模式，已停用海外平台与自动发布）", "path": _norm_dir(dst)}
+    tip = "内置发布助手（本地插件，免装扩展）" if local_plugin else "商店版发布助手（需在专用 Chrome 里手动安装一次）"
+    return {"ok": True, "already": False, "message": f"麦田配置已生成（只读采集模式，已停用海外平台与自动发布；{tip}）", "path": _norm_dir(dst)}
 
 
 def _preflight(cfg: dict) -> tuple[Path, str, str] | None:
