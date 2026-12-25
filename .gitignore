@@ -68,3 +68,5 @@ desktop.ini
 *.png
 *.jpg
 !docs/**/*.png
+!app/web/assets/*.png
+!app/web/assets/*.ico
