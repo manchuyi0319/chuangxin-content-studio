@@ -171,7 +171,13 @@ def github_latest(cfg: dict) -> dict:
         a for a in (data.get("assets") or [])
         if str(a.get("name", "")).lower().endswith(".zip") and a.get("browser_download_url")
     ]
-    assets.sort(key=lambda a: (0 if "win64" in str(a.get("name", "")).lower() else 1, -int(a.get("size") or 0)))
+
+    def _rank(a: dict) -> tuple:
+        n = str(a.get("name", "")).lower()
+        is_installer = 1 if ("installer" in n or "安装" in n) else 0
+        return (is_installer, 0 if n.startswith("chuangxin-content-studio") else 1, 0 if "win64" in n else 1, -int(a.get("size") or 0))
+
+    assets.sort(key=_rank)
     asset = assets[0] if assets else None
     return {
         "ok": True,

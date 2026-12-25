@@ -80,6 +80,8 @@ def main() -> int:
                 print(f"[installer] 缺少安装脚本文件：{fp}")
                 return 1
             data = fp.read_bytes()
+            if name.lower().endswith((".ps1", ".bat", ".txt")):
+                data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             if name.lower().endswith(".ps1"):
                 data = _bom(data)
             z.writestr(f"{TOP}/{name}", data)
