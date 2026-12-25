@@ -883,10 +883,17 @@ class Api:
 
     def check_update(self, apply: bool = False) -> dict:
         cfg = cfgmod.load_config()
-        res = updater.check_update(cfg, apply=bool(apply))
+        res = updater.check_update(cfg, apply=bool(apply), force_online=True)
         if res.get("applied") and getattr(updater, "exit_requested", False):
             scheduler.EXIT_REQUESTED["value"] = True
         res["page"] = updater.state_for_ui(cfg)
+        return res
+
+    def create_shortcut(self) -> dict:
+        """在桌面与开始菜单创建快捷方式（打包版指向当前 exe；开发态指向 dist 打包版）。"""
+        from . import shortcut
+
+        res = shortcut.create_shortcuts(force=True)
         return res
 
     def open_inbox(self) -> dict:

@@ -1226,6 +1226,7 @@ function renderSettings() {
           <div class="form-row"><span class="form-label">巡检间隔</span><input class="input small" type="number" min="5" max="240" id="set-poll" value="${Number(cfg.schedule.poll_minutes || 30)}"><span class="form-hint">分钟 / 次</span></div>
           <div class="form-row"><span class="form-label">开机自启</span><label class="switch"><input type="checkbox" id="set-autostart" ${sys.autostart ? 'checked' : ''}><span class="track"></span><span class="sw-label">写入当前用户启动项（无需管理员）</span></label></div>
           <div class="form-row"><span class="form-label">关闭窗口时</span><label class="switch"><input type="checkbox" id="set-tray" ${cfg.desktop.close_to_tray ? 'checked' : ''}><span class="track"></span><span class="sw-label">最小化到系统托盘，继续后台运行</span></label></div>
+          <div class="form-row"><span class="form-label">桌面快捷方式</span><button class="btn btn-sm" data-create-shortcut>${I.download}<span>创建 / 修复桌面快捷方式</span></button><span class="form-hint">首次启动会自动创建；删了或换了安装目录可点这里重建</span></div>
         </div>
       </section>
 
@@ -1233,6 +1234,8 @@ function renderSettings() {
         <div class="set-head">${I.up}<span>自动更新与分发</span><span class="set-tag">v${esc(sys.current_version)}</span></div>
         <div class="set-body">
           <div class="update-status"><span class="engine-dot ${upDot}"></span><div>${upLine}</div></div>
+          ${(up.status === 'available' || up.status === 'staged') && up.notes ? `<div class="form-hint" style="white-space:pre-wrap;margin:-2px 0 8px">${esc(String(up.notes).slice(0, 500))}</div>` : ''}
+          <div class="form-row"><span class="form-label">在线更新源</span><span class="chip chip-blue">GitHub Releases · ${esc(up.github_repo || 'manchuyi0319/chuangxin-content-studio')}</span><span class="form-hint">公开仓库免登录，自动发现新版本、下载校验后覆盖旧版并重启</span></div>
           <div class="form-row col"><span class="form-label">共享目录（可选，多机全自动）</span><input class="input mono" id="set-update-dir" value="${esc(cfg.update.source_dir || '')}" placeholder="例如 D:\\共享\\创芯内容台更新  或  \\\\NAS\\更新"></div>
           <div class="form-row"><span class="form-label">检查间隔</span><input class="input small" type="number" min="1" max="120" id="set-update-poll" value="${Number(cfg.update.poll_minutes || 5)}"><span class="form-hint">分钟 / 次</span></div>
           <div class="form-row"><span class="form-label">空闲自动应用</span><label class="switch"><input type="checkbox" id="set-update-auto" ${cfg.update.auto ? 'checked' : ''}><span class="track"></span><span class="sw-label">发现更新包并通过校验后自动覆盖旧版并重启</span></label></div>
@@ -1240,9 +1243,9 @@ function renderSettings() {
             <button class="btn btn-sm" data-check-update>${I.refresh}<span>立即检查更新</span></button>
             <button class="btn btn-sm" data-pick-update>${I.folder}<span>选择更新包…</span></button>
             <button class="btn btn-sm" data-open-inbox>收件箱</button>
-            ${up.status === 'available' ? `<button class="btn btn-sm btn-primary" data-apply-update>应用 v${esc(up.available)}</button>` : ''}
+            ${up.status === 'available' ? `<button class="btn btn-sm btn-primary" data-apply-update>下载并应用 v${esc(up.available)}</button>` : ''}
           </div>
-          <div class="form-hint">把更新 zip 放进收件箱 <code>workspace\\updates\\inbox</code>，或从「选择更新包」导入；只覆盖程序与引擎源码（app、core、engine、runtime、版本文件），<b>绝不动 workspace（你的数据与密钥）以及麦田的 config.json / 采集数据</b>；校验失败会拒绝，覆盖失败自动回滚。</div>
+          <div class="form-hint">默认自动检查 GitHub 最新正式版（约 100MB，后台下载、SHA-256 逐文件校验、空闲时自动覆盖并重启）；也可把 zip 放进收件箱 <code>workspace\\updates\\inbox</code> 或共享目录。只覆盖程序与引擎源码（app、core、engine、runtime、版本文件），<b>绝不动 workspace（你的数据与密钥）以及麦田的 config.json / 采集数据</b>；校验失败会拒绝，覆盖失败自动回滚。</div>
         </div>
       </section>
 
@@ -1483,9 +1486,20 @@ async function onViewClick(ev) {
   }
   if (t.dataset.openFolder) { const r = await call('open_engine_folder', t.dataset.openFolder === 'workspace' ? 'workspace' : t.dataset.openFolder === 'logs' ? 'logs' : t.dataset.openFolder === 'exports' ? 'exports' : 'app_root'); if (!r.ok) toast(r.error || '打开失败', 'err'); return; }
   if (t.dataset.engineDir) { const r = await call('open_engine_folder', t.dataset.engineDir); if (!r.ok) toast(r.error || '目录不存在', 'err'); return; }
+  if (t.hasAttribute('data-create-shortcut')) {
+    const res = await call('create_shortcut');
+    if (res.ok) {
+      toast(`已创建桌面快捷方式${res.desktop ? '：' + res.desktop : ''}`, 'ok', 4200);
+    } else {
+      toast(res.error || '创建失败（开发态请先打包 dist）', 'err', 4200);
+    }
+    return;
+  }
   if (t.hasAttribute('data-check-update')) {
+    toast('正在检查更新…', 'ok', 1600);
     const res = await call('check_update', false);
-    toast(res.status === 'available' ? `发现新版本 v${res.version}` : (res.message || '已是最新版本'), 'ok');
+    if (res.status === 'available') toast(`发现新版本 v${res.version}${res.notes ? '：' + String(res.notes).slice(0, 80) : ''}`, 'ok', 4200);
+    else toast(res.message || '已是最新版本', res.ok ? 'ok' : 'err', 3600);
     S.settings = await call('settings_page'); renderKeepScroll(renderSettings);
     return;
   }
@@ -1499,6 +1513,7 @@ async function onViewClick(ev) {
   }
   if (t.hasAttribute('data-open-inbox')) { const r = await call('open_inbox'); if (r && r.path) toast('收件箱：' + r.path, 'ok', 3600); return; }
   if (t.hasAttribute('data-apply-update')) {
+    toast('正在下载并校验更新包，请稍候…', 'ok', 3000);
     const res = await call('check_update', true);
     if (res.applied) toast(res.message || '已交给更新器，程序即将重启', 'ok', 4000);
     else toast(res.message || res.error || '未应用', res.ok ? 'warn' : 'err', 4200);

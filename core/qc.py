@@ -66,14 +66,25 @@ def _check_price(texts: list[tuple[str, str]]) -> tuple[bool, str]:
             if re.search(pat, txt):
                 hits.append(f"{loc}:{pat}")
     if hits:
-        return False, "出现内部价或价格敏感词：" + "；".join(hits[:3])
-    # 若出现「N 元」价格，只能是三个对外价之一
+        return False, "出现价格敏感词：" + "；".join(hits[:3])
+    # 价格数字白名单：只允许公开对外价；任何其它 4–5 位价格数字（含千分位写法）一律拦截；19xx/20xx 视为年份放行
     allowed = set(cfgmod.PUBLIC_PRICES)
+    num_re = re.compile(r"(?<![\d.])(\d{1,3}(?:[,，]\d{3})+|\d{4,5})(?![\d.])")
     for loc, txt in texts:
-        for m in re.finditer(r"(\d{3,6})\s*元", txt):
+        for m in num_re.finditer(txt):
+            raw = m.group(1)
+            norm = raw.replace(",", "").replace("，", "")
+            if norm in allowed:
+                continue
+            if len(norm) == 4 and norm.isdigit() and 1900 <= int(norm) <= 2099:
+                continue  # 年份
+            return False, f"{loc} 出现未授权价格数字 {raw}"
+    # 若出现「N 元」价格，只能是三个对外价之一（兼容 3 位数）
+    for loc, txt in texts:
+        for m in re.finditer(r"(?<![\d,，])(\d{3,6})\s*元", txt):
             if m.group(1) not in allowed:
                 return False, f"{loc} 出现未授权价格 {m.group(1)}"
-    return True, "未出现内部价"
+    return True, "未出现内部价或未授权价格"
 
 
 def _check_promise(texts: list[tuple[str, str]]) -> tuple[bool, str]:

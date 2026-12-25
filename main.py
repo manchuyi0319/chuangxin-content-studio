@@ -120,6 +120,13 @@ def run() -> int:
     if not lock:
         return 0
     _ensure_version_file()
+    # 首次启动自动在桌面 / 开始菜单创建快捷方式（已存在则跳过；失败不影响使用）
+    try:
+        from core import shortcut
+
+        shortcut.ensure_shortcuts()
+    except Exception:
+        pass
 
     # WebView2 在受限桌面/管理员令牌下默认沙箱会导致渲染进程起不来（窗口空白）。
     # 本应用只加载自带页面与 127.0.0.1 本地媒体，关闭 Chromium 沙箱换取可用性。

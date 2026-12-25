@@ -135,8 +135,15 @@ def default_config() -> dict:
             "daily_video": 6,                    # AI 视频条数 / 天
             "daily_tts": 60,                     # 旁白配音句数 / 天
         },
-        "update": {"auto": True, "poll_minutes": 5, "source_dir": "", "apply_on_idle": True},
-        "desktop": {"autostart": False, "close_to_tray": True},
+        "update": {
+            "auto": True,
+            "poll_minutes": 5,
+            "source_dir": "",
+            "apply_on_idle": True,
+            "github_check": True,                                   # 在线检查 GitHub Releases（公开仓库，自动更新）
+            "github_repo": "manchuyi0319/chuangxin-content-studio", # owner/repo
+        },
+        "desktop": {"autostart": False, "close_to_tray": True, "create_shortcut": True},
         "publish": {"daily_count": 3},
         "material_dirs": _guess_material_dirs(),
         "engines": {"ffmpeg": "", "autoclip": "", "mpt": "", "maitian": "", "node": ""},
@@ -215,6 +222,17 @@ def _migrate_visual(cfg: dict) -> None:
     g.setdefault("confirm_before_run", False)
     for k, dv in (("daily_llm", 60), ("daily_image", 40), ("daily_video", 6), ("daily_tts", 60)):
         g.setdefault(k, dv)
+    up = cfg.setdefault("update", {})
+    if not isinstance(up, dict):
+        cfg["update"] = {}
+        up = cfg["update"]
+    up.setdefault("github_check", True)
+    up.setdefault("github_repo", "manchuyi0319/chuangxin-content-studio")
+    dk = cfg.setdefault("desktop", {})
+    if not isinstance(dk, dict):
+        cfg["desktop"] = {}
+        dk = cfg["desktop"]
+    dk.setdefault("create_shortcut", True)
     cfg.setdefault("engines", {}).setdefault("node", "")
 
 

@@ -1,11 +1,15 @@
-"""更新客户端：发现更新包 → 校验（update.json / files.sha256 / 版本单调）→ 暂存 → 调 updater.exe 覆盖。"""
+"""更新客户端：发现更新包（GitHub Releases 在线 / 共享目录 / 收件箱）→ 校验 → 暂存 → 调 updater.exe 覆盖。"""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +17,9 @@ from pathlib import Path
 from . import __version__, db, paths
 
 REQUIRED = ("update.json", "files.sha256")
+GITHUB_API = "https://api.github.com"
+DEFAULT_REPO = "manchuyi0319/chuangxin-content-studio"
+ONLINE_MIN_INTERVAL = 600  # 后台自动在线检查节流（秒），避免频繁调用 GitHub API
 
 
 def version_tuple(v: str) -> tuple:
@@ -125,14 +132,154 @@ def _candidate_zips(cfg: dict) -> list[Path]:
     return out
 
 
-def check_update(cfg: dict, apply: bool = False) -> dict:
-    """检查更新。apply=True 且环境允许时，暂存后交给 updater 应用。"""
+def _http_json(url: str, timeout: int = 15) -> dict:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"chuangxin-content-studio/{__version__}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8") or "{}")
+
+
+def github_latest(cfg: dict) -> dict:
+    """查询 GitHub Releases 最新正式版（公开仓库无需登录）。返回 {ok, version, notes, download_url, ...}。"""
+    u = (cfg or {}).get("update", {}) or {}
+    if not u.get("github_check", True):
+        return {"ok": False, "skipped": "disabled"}
+    repo = str(u.get("github_repo") or DEFAULT_REPO).strip().strip("/")
+    if "/" not in repo:
+        return {"ok": False, "skipped": "no-repo"}
+    try:
+        data = _http_json(f"{GITHUB_API}/repos/{repo}/releases/latest")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"ok": False, "error": "仓库或 Release 不存在（404）"}
+        if e.code == 403:
+            return {"ok": False, "error": "GitHub API 访问受限（403，稍后再试）"}
+        return {"ok": False, "error": f"GitHub API {e.code}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:160]}
+    tag = str(data.get("tag_name") or "").strip()
+    version = tag.lstrip("vV")
+    if not tag or not re.match(r"^\d+(\.\d+){1,3}$", version):
+        return {"ok": False, "error": f"Release 版本号无法识别：{tag or '空'}"}
+    assets = [
+        a for a in (data.get("assets") or [])
+        if str(a.get("name", "")).lower().endswith(".zip") and a.get("browser_download_url")
+    ]
+    assets.sort(key=lambda a: (0 if "win64" in str(a.get("name", "")).lower() else 1, -int(a.get("size") or 0)))
+    asset = assets[0] if assets else None
+    return {
+        "ok": True,
+        "repo": repo,
+        "tag": tag,
+        "version": version,
+        "notes": str(data.get("body") or "")[:2000],
+        "html_url": data.get("html_url") or f"https://github.com/{repo}/releases",
+        "download_url": asset.get("browser_download_url") if asset else "",
+        "asset_name": asset.get("name") if asset else "",
+        "asset_size": int(asset.get("size") or 0) if asset else 0,
+    }
+
+
+def _download(url: str, dest: Path, timeout: int = 900) -> int:
+    """流式下载更新包到 dest（先写 .part，完成后再改名）。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": f"chuangxin-content-studio/{__version__}"})
+    total = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r, tmp.open("wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                total += len(chunk)
+        os.replace(tmp, dest)
+        return total
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+def _candidate_zips(cfg: dict) -> list[Path]:
+    dirs = [paths.workspace() / "updates" / "inbox"]
+    src = (cfg.get("update", {}) or {}).get("source_dir") or ""
+    if src:
+        p = Path(src)
+        if p.exists():
+            dirs.append(p)
+    out: list[Path] = []
+    for d in dirs:
+        if d.exists():
+            out += sorted([f for f in d.glob("*.zip") if f.is_file()], key=lambda x: x.stat().st_mtime, reverse=True)
+    return out
+
+
+def _github_candidate(gh: dict, apply: bool, state: dict) -> tuple[dict | None, str]:
+    """把 GitHub Release 信息变成更新候选；apply=True 时下载并校验更新包。"""
+    ver = str(gh.get("version") or "")
+    zp = paths.workspace() / "updates" / "inbox" / f"github-v{ver}.zip"
+    if zp.exists():
+        info = inspect_zip(zp)
+        if info.get("ok") and version_tuple(info.get("version", "")) == version_tuple(ver):
+            info["notes"] = gh.get("notes", "") or info.get("notes", "")
+            return {"zip": str(zp), "info": info, "source": "github"}, ""
+        try:
+            zp.unlink()
+        except Exception:
+            pass
+    if not apply:
+        return {
+            "zip": str(zp),
+            "info": {
+                "ok": True,
+                "version": ver,
+                "notes": gh.get("notes", ""),
+                "pending_download": True,
+                "size_mb": round(float(gh.get("asset_size") or 0) / 1e6, 1),
+            },
+            "source": "github",
+        }, ""
+    url = gh.get("download_url") or ""
+    if not url:
+        return None, "该 Release 未附带 zip 更新包"
+    state.update(status="downloading", available=ver, message=f"正在下载 v{ver}…", notes=gh.get("notes", ""))
+    save_state(state)
+    try:
+        _download(url, zp)
+    except Exception as e:  # noqa: BLE001
+        return None, f"下载失败：{type(e).__name__}: {e}"[:160]
+    info = inspect_zip(zp)
+    if not info.get("ok"):
+        try:
+            zp.unlink()
+        except Exception:
+            pass
+        return None, "更新包校验失败：" + str(info.get("error"))
+    if version_tuple(info.get("version", "")) != version_tuple(ver):
+        return None, f"更新包版本（{info.get('version')}）与 Release（{ver}）不一致"
+    info["notes"] = gh.get("notes", "") or info.get("notes", "")
+    return {"zip": str(zp), "info": info, "source": "github"}, ""
+
+
+def check_update(cfg: dict, apply: bool = False, force_online: bool = False) -> dict:
+    """检查更新：本地/共享目录更新包 + GitHub Releases 在线最新版。apply=True 且环境允许时暂存并交给 updater 覆盖。"""
     cur = current_version()
     st = load_state()
     st["last_check"] = db.now()
     cur_t = version_tuple(cur)
     best = None
     rejected = []
+    # 1) 本地 / 共享目录更新包（手工投放、共享盘）
     for z in _candidate_zips(cfg):
         info = inspect_zip(z)
         if not info["ok"]:
@@ -147,19 +294,74 @@ def check_update(cfg: dict, apply: bool = False) -> dict:
         if version_tuple(cur) < version_tuple(info.get("min_version") or "0.0.0"):
             rejected.append({"file": z.name, "error": f"当前 {cur} 低于最低兼容版 {info['min_version']}，需手工安装"})
             continue
-        best = {"zip": str(z), "info": info}
+        best = {"zip": str(z), "info": info, "source": "local"}
         break
+
+    # 2) GitHub Releases 在线检查（按间隔节流，手动检查 force_online=True 立即请求；失败时复用上次结果）
+    gh = None
+    online_error = ""
+    now_ts = time.time()
+    last_online = float(st.get("last_online_ts") or 0)
+    if force_online or now_ts - last_online >= ONLINE_MIN_INTERVAL:
+        r = github_latest(cfg)
+        if r.get("ok"):
+            st["last_online_ts"] = now_ts
+            st["last_online_at"] = db.now()
+            st["online"] = dict(r, at=now_ts)
+            st.pop("online_error", None)
+            gh = r
+        elif r.get("skipped"):
+            gh = None
+        else:
+            online_error = str(r.get("error") or "在线检查失败")
+            st["last_online_ts"] = now_ts
+            st["last_online_at"] = db.now()
+            st["online_error"] = online_error
+    else:
+        cached = st.get("online") or {}
+        if cached.get("version") and now_ts - float(cached.get("at") or 0) <= 86400:
+            gh = cached
+
+    if gh and gh.get("version") and version_tuple(gh["version"]) > cur_t:
+        if best is None or version_tuple(gh["version"]) > version_tuple(best["info"]["version"]):
+            cand, derr = _github_candidate(gh, apply, st)
+            if cand is not None:
+                best = cand
+            else:
+                online_error = derr or online_error
+                if best is None:
+                    try:
+                        st.pop("online", None)  # 包缺失/校验失败，下次重新检查
+                    except Exception:
+                        pass
+
     if not best:
-        st.update(status="idle", available="", message="已是最新版本")
+        if online_error and not (gh and gh.get("version")):
+            st.update(status="error", available="", message=f"检查更新失败：{online_error}", notes="")
+            save_state(st)
+            return {"ok": False, "status": "error", "current": cur, "message": f"检查更新失败：{online_error}",
+                    "online_error": online_error, "rejected": rejected}
+        if online_error and best is None and gh and version_tuple(gh.get("version") or "0.0.0") > cur_t:
+            st.update(status="error", available="", message=f"更新失败：{online_error}", notes="")
+            save_state(st)
+            return {"ok": False, "status": "error", "current": cur, "message": f"更新失败：{online_error}",
+                    "online_error": online_error, "rejected": rejected}
+        st.update(status="idle", available="", message="已是最新版本", notes="")
         save_state(st)
-        return {"ok": True, "status": "idle", "current": cur, "message": "已是最新版本", "rejected": rejected}
+        return {"ok": True, "status": "idle", "current": cur, "message": "已是最新版本", "rejected": rejected,
+                "online_error": online_error, "source": "github" if gh else "local"}
     info = best["info"]
-    st.update(status="available", available=info["version"], message=f"发现新版本 v{info['version']}")
+    st.update(status="available", available=info["version"], message=f"发现新版本 v{info['version']}", notes=info.get("notes", ""),
+              source=best.get("source", "local"))
     save_state(st)
     out = {"ok": True, "status": "available", "current": cur, "version": info["version"], "notes": info.get("notes", ""),
-           "zip": best["zip"], "rejected": rejected, "applied": False}
+           "zip": best["zip"], "source": best.get("source", "local"), "rejected": rejected, "applied": False}
     if not apply:
         return out
+    if info.get("pending_download") or not Path(best["zip"]).exists():
+        st.update(status="error", available="", message="更新包尚未下载完成，请重试", notes="")
+        save_state(st)
+        return {"ok": False, "error": "更新包尚未下载完成，请重试", "status": "error"}
     res = stage_and_apply(best["zip"], cfg)
     out.update(res)
     return out
@@ -238,7 +440,12 @@ def simulate_apply(zip_path: str, target_dir: str, dry_run: bool = True) -> dict
 
 def state_for_ui(cfg: dict) -> dict:
     st = load_state()
+    u = (cfg.get("update", {}) or {})
     st["current"] = current_version()
-    st["source_dir"] = (cfg.get("update", {}) or {}).get("source_dir", "")
+    st["source_dir"] = u.get("source_dir", "")
     st["inbox"] = str(paths.workspace() / "updates" / "inbox")
+    st["github_repo"] = u.get("github_repo") or DEFAULT_REPO
+    st["github_check"] = bool(u.get("github_check", True))
+    st["latest_online"] = str((st.get("online") or {}).get("version") or "")
+    st["online_at"] = st.get("last_online_at", "")
     return st
