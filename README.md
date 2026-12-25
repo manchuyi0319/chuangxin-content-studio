@@ -4,6 +4,15 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 
 > 状态：方案已定稿，产品开发按里程碑推进（W0 试装 → W1 引擎 → W2 桌面应用 MVP → W3 闭环 → W4 稳定）。
 > 私有仓库，仅限项目成员访问。
+> 线上地址：`https://github.com/manchuyi0319/chuangxin-content-studio`（Private）
+
+## 获取代码（开发者）
+
+```bash
+git clone https://github.com/manchuyi0319/chuangxin-content-studio.git
+```
+
+需先被仓库所有者加为 Collaborator（Settings → Collaborators）。**只使用软件的同事不需要克隆代码**，看下面「给同事：下载与安装」。
 
 ---
 
