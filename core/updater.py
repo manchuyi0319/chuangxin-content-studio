@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -381,8 +382,6 @@ def stage_and_apply(zip_path: str, cfg: dict | None = None) -> dict:
         return {"ok": False, "error": info.get("error", "更新包无效")}
     staged = paths.workspace() / "updates" / "staged" / info["version"]
     if staged.exists():
-        import shutil
-
         shutil.rmtree(staged, ignore_errors=True)
     staged.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as z:
@@ -403,8 +402,17 @@ def stage_and_apply(zip_path: str, cfg: dict | None = None) -> dict:
     (paths.workspace() / "updates" / "pending.json").write_text(json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if updater_exe.exists():
+        # 注意：不能直接运行目标目录里的 updater.exe —— Windows 下运行中的 exe 无法被自身覆盖（WinError 5）。
+        # 先把更新器复制到 workspace\updates\updater_run.exe 再运行，目标目录的 updater.exe 就处于可替换状态。
+        runner = paths.workspace() / "updates" / "updater_run.exe"
+        try:
+            runner.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(updater_exe, runner)
+        except Exception:
+            runner = paths.workspace() / "updates" / f"updater_run_{int(time.time())}.exe"
+            shutil.copy2(updater_exe, runner)
         cmd = [
-            str(updater_exe),
+            str(runner),
             "--apply", str(staged),
             "--target", str(target),
             "--rollback-dir", pending["rollback_dir"],
