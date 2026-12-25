@@ -382,7 +382,7 @@ def _ai_cover_prompt(title: str, biz: str, kind: str) -> str:
     )
 
 
-def make_slides(content: dict, slides_dir: Path, cfg: dict | None = None) -> list[Path]:
+def make_slides(content: dict, slides_dir: Path, cfg: dict | None = None, include_cover: bool = True) -> list[Path]:
     """生成 5 张竖屏幻灯片：封面 + 3 个要点 + 收尾（4 套配色 × 4 种排版轮换）。"""
     slides_dir.mkdir(parents=True, exist_ok=True)
     from . import visual
@@ -406,19 +406,21 @@ def make_slides(content: dict, slides_dir: Path, cfg: dict | None = None) -> lis
     ai_notice = content.get("ai_notice") or "本内容含 AI 生成内容，已按平台要求添加标识。"
     out: list[Path] = []
 
-    # 1) 封面
-    img = None
-    if cfg and visual.enabled(cfg):
-        bg_png = slides_dir / "cover_ai.png"
-        if visual.generate(cfg, _ai_cover_prompt(title, biz, "短视频"), bg_png, size=cfg["visual"].get("size") or "1024x1536"):
-            img = _cover_from_ai(bg_png, (W, H), st, variant, f"{biz} · 内容拆解", title, "一条内容，讲清一个做法", 86)
-    if img is None:
-        img = _bg(W, H, st, variant)
-        _draw_cover(img, st, variant, f"{biz} · 内容拆解", title, "一条内容，讲清一个做法", 86)
-    _draw_ai_badge(img, right=W - 48, top=96, size=30, dark=True)
-    p = slides_dir / "s1.png"
-    img.convert("RGB").save(p, quality=92)
-    out.append(p)
+    # 1) 封面（AI 视频开场时跳过封面页，由 AI 开场片段替代）
+    if include_cover:
+        img = None
+        if cfg and visual.image_enabled(cfg):
+            bg_png = slides_dir / "cover_ai.png"
+            isize = (visual.image_cfg(cfg).get("size") or "1024x1536")
+            if visual.generate(cfg, _ai_cover_prompt(title, biz, "短视频"), bg_png, size=isize):
+                img = _cover_from_ai(bg_png, (W, H), st, variant, f"{biz} · 内容拆解", title, "一条内容，讲清一个做法", 86)
+        if img is None:
+            img = _bg(W, H, st, variant)
+            _draw_cover(img, st, variant, f"{biz} · 内容拆解", title, "一条内容，讲清一个做法", 86)
+        _draw_ai_badge(img, right=W - 48, top=96, size=30, dark=True)
+        p = slides_dir / "s1.png"
+        img.convert("RGB").save(p, quality=92)
+        out.append(p)
 
     # 2-4) 要点页
     for i, pt in enumerate(points[:3]):
@@ -590,9 +592,10 @@ def make_cards(content: dict, out_dir: Path, cfg: dict | None = None) -> list[Pa
 
     # 卡片 1：封面
     img = None
-    if cfg and visual.enabled(cfg):
+    if cfg and visual.image_enabled(cfg):
         bg_png = out_dir / "cover_ai.png"
-        if visual.generate(cfg, _ai_cover_prompt(title, biz, "小红书图文"), bg_png, size=cfg["visual"].get("size") or "1024x1536"):
+        isize = (visual.image_cfg(cfg).get("size") or "1024x1536")
+        if visual.generate(cfg, _ai_cover_prompt(title, biz, "小红书图文"), bg_png, size=isize):
             img = _cover_from_ai(bg_png, (CW, CH), st, variant, f"{biz} · 实操笔记", title, "3 个要点，一次讲清", 92)
     if img is None:
         img = _bg(CW, CH, st, variant)
@@ -789,46 +792,108 @@ def _run_ff(args: list[str], timeout: int = 900) -> tuple[int, str]:
     return engines.run([engines.ffmpeg_bin()] + args, timeout=timeout)
 
 
-def encode_clip(source: str, overlay: Path, out_mp4: Path, start: float, dur: float) -> tuple[bool, str]:
+def encode_clip(source: str, overlay: Path, out_mp4: Path, start: float, dur: float, bgm: Path | None = None) -> tuple[bool, str]:
+    """素材切片 + 统一叠加层；原片无音轨或传入 bgm 时用配乐补音轨。"""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     args = [
         "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", source,
         "-loop", "1", "-framerate", "30", "-t", f"{dur:.2f}", "-i", str(overlay),
+    ]
+    if bgm is not None:
+        args += ["-i", str(bgm)]
+    args += [
         "-filter_complex",
         f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=30,format=yuv420p[bg];"
         f"[bg][1:v]overlay=0:0:shortest=1,format=yuv420p[v]",
-        "-map", "[v]", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}", "-movflags", "+faststart",
-        str(out_mp4),
+        "-map", "[v]",
     ]
+    if bgm is not None:
+        args += ["-map", "2:a", "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}"]
+    else:
+        args += ["-map", "0:a?", "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}"]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)]
     rc, out = _run_ff(args, timeout=900)
     return rc == 0 and out_mp4.exists(), out
 
 
-def encode_slides(slides: list[Path], out_mp4: Path, per: float = 4.0) -> tuple[bool, str]:
+def encode_slides(slides: list[Path], out_mp4: Path, per: float = 4.0, audio_path: str | Path | None = None) -> tuple[bool, str]:
+    """把幻灯片编码成竖屏视频；不传 audio_path 时只出画面（音轨由 mux_audio 统一合入）。"""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     total = per * len(slides)
     args = ["-y", "-hide_banner", "-loglevel", "error"]
     for s in slides:
         args += ["-loop", "1", "-framerate", "30", "-t", f"{per}", "-i", str(s)]
-    args += ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    if audio_path is not None:
+        args += ["-i", str(audio_path)]
     fc = ""
     labels = ""
     for i in range(len(slides)):
         fc += f"[{i}:v]scale={W}:{H},setsar=1,fps=30,format=yuv420p[v{i}];"
         labels += f"[v{i}]"
-    fc += f"{labels}concat=n={len(slides)}:v=1:a=0,fade=t=in:st=0:d=0.35,fade=t=out:st={total - 0.4:.2f}:d=0.4[v]"
-    args += [
-        "-filter_complex", fc,
-        "-map", "[v]", "-map", f"{len(slides)}:a",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "96k", "-t", f"{total}", "-movflags", "+faststart",
-        str(out_mp4),
+    fc += f"{labels}concat=n={len(slides)}:v=1:a=0,fade=t=in:st=0:d=0.35,fade=t=out:st={max(0.1, total - 0.4):.2f}:d=0.4[v]"
+    args += ["-filter_complex", fc, "-map", "[v]"]
+    if audio_path is not None:
+        args += ["-map", f"{len(slides)}:a", "-c:a", "aac", "-b:a", "128k"]
+    else:
+        args += ["-an"]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-t", f"{total:.2f}", "-movflags", "+faststart", str(out_mp4)]
+    rc, out = _run_ff(args, timeout=900)
+    return rc == 0 and out_mp4.exists(), out
+
+
+def encode_ai_intro(ai_video: Path, overlay: Path, out_mp4: Path, dur: float = 5.0) -> tuple[bool, str]:
+    """把 AI 生成的视频裁成 9:16 开场片段，叠加标题卡 / 品牌胶囊 / AI 角标（不带音轨，音频统一后混）。"""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-stream_loop", "-1", "-t", f"{dur:.2f}", "-i", str(ai_video),
+        "-loop", "1", "-framerate", "30", "-t", f"{dur:.2f}", "-i", str(overlay),
+        "-filter_complex",
+        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=30,format=yuv420p[bg];"
+        f"[bg][1:v]overlay=0:0:shortest=1,format=yuv420p[v]",
+        "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-t", f"{dur:.2f}", "-movflags", "+faststart", str(out_mp4),
     ]
     rc, out = _run_ff(args, timeout=900)
     return rc == 0 and out_mp4.exists(), out
+
+
+def concat_videos(parts: list[Path], out_mp4: Path) -> tuple[bool, str]:
+    """把同规格的若干 mp4 片段首尾相接（先流复制，失败则重编码）。"""
+    if len(parts) == 1:
+        try:
+            if parts[0].resolve() != out_mp4.resolve():
+                out_mp4.write_bytes(parts[0].read_bytes())
+            return True, ""
+        except Exception as e:  # noqa: BLE001
+            return False, str(e)
+    lst = out_mp4.parent / "concat_list.txt"
+    lst.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+    base = ["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst)]
+    rc, out = _run_ff(base + ["-an", "-c:v", "copy", str(out_mp4)], timeout=900)
+    if rc == 0 and out_mp4.exists() and out_mp4.stat().st_size > 10000:
+        return True, out
+    rc, out = _run_ff(base + ["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", str(out_mp4)], timeout=900)
+    return rc == 0 and out_mp4.exists(), out
+
+
+def mux_audio(video_mp4: Path, audio_path: str | Path, out_mp4: Path, total: float) -> tuple[bool, str]:
+    """给画面合入音轨（配乐 / 配乐+旁白），输出带 faststart 的成片。"""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(video_mp4), "-i", str(audio_path),
+        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-t", f"{total:.2f}", "-movflags", "+faststart", str(out_mp4),
+    ]
+    rc, out = _run_ff(args, timeout=900)
+    return rc == 0 and out_mp4.exists(), out
+
+
+def _extract_cover(video: Path, cover: Path, at: float = 1.0) -> bool:
+    rc, _o = _run_ff(["-y", "-hide_banner", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(video), "-frames:v", "1", "-q:v", "2", str(cover)], timeout=120)
+    return rc == 0 and cover.exists()
 
 
 def _content_dir(day: str, cid: int) -> Path:
@@ -841,12 +906,24 @@ def _rel(p: Path) -> str:
     return p.resolve().relative_to(paths.workspace().resolve()).as_posix()
 
 
+def _ai_video_prompt(content: dict, st: dict) -> str:
+    title = content.get("title") or ""
+    biz = content.get("biz") or ""
+    return (
+        f"为竖屏短视频生成一段开场画面。内容主题：{title}；业务方向：{biz}。"
+        "真实拍摄质感，光线自然，镜头缓慢推进，画面干净有高级感；"
+        "不要出现任何文字、字幕、水印、logo；9:16 竖屏构图。"
+    )
+
+
 def render_content(cid: int, cfg: dict | None = None) -> dict:
     """渲染一条内容（按 type 分流），返回需写回 contents 表的数据。"""
     cfg = cfg or cfgmod.load_config()
     row = db.one("SELECT * FROM contents WHERE id=?", (cid,))
     if not row:
         return {"ok": False, "error": "内容不存在"}
+    from . import audio, visual
+
     cdir = _content_dir(row["day"], cid)
     content = dict(row)
     content["copy"] = db.jloads(row["copy_json"], {})
@@ -866,7 +943,14 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                 h = int(hashlib.md5(f"{row['day']}-{cid}-off".encode()).hexdigest()[:6], 16)
                 start = 2.0 + (h % int(max_start + 1)) if max_start > 1 else 0.0
                 out = cdir / "video.mp4"
-                ok, log = encode_clip(src["path"], overlay, out, start, dur)
+                bgm = None
+                try:
+                    pinfo = engines.probe(src["path"])
+                    if not pinfo.get("has_audio"):
+                        bgm = audio.make_bgm(cdir / "bgm.wav", dur, seed=f"{row['day']}-{cid}-clip", mood=0)
+                except Exception:
+                    bgm = None
+                ok, log = encode_clip(src["path"], overlay, out, start, dur, bgm=bgm)
                 if not ok:
                     # 内置失败时退化为主题成片，保证当日不断供
                     ctype = "theme"
@@ -879,32 +963,87 @@ def render_content(cid: int, cfg: dict | None = None) -> dict:
                         width=W,
                         height=H,
                         material_ids=[src["id"]],
-                        source_note=f"切片来源：{Path(src['path']).name} @ {start:.1f}s",
+                        source_note=f"切片来源：{Path(src['path']).name} @ {start:.1f}s" + (" · 原片无音轨已补配乐" if bgm else ""),
                     )
                     # 封面：从成片真实画面抽一帧（已烘焙叠加层），抽帧失败再用叠加层兜底
                     cov = cdir / "cover.jpg"
-                    rc_cov, _o = _run_ff(["-y", "-hide_banner", "-loglevel", "error", "-ss", "1.0", "-i", str(out), "-frames:v", "1", "-q:v", "2", str(cov)], timeout=120)
-                    if rc_cov != 0 or not cov.exists():
+                    if not _extract_cover(out, cov, 1.0):
                         Image.open(overlay).convert("RGB").save(cov, "JPEG", quality=90)
                     result["cover_path"] = _rel(cov)
         if ctype == "theme":
-            slides = make_slides(content, cdir / "slides", cfg)
-            out = cdir / "video.mp4"
-            ok, log = encode_slides(slides, out)
+            st, variant = _pick_style(content)
+            vc = visual.video_cfg(cfg)
+            ai_intro = None
+            ai_note = ""
+            ai_dur = 5.0
+            try:
+                ai_dur = max(3.0, min(10.0, float(vc.get("duration") or 5)))
+            except Exception:
+                ai_dur = 5.0
+            if visual.video_enabled(cfg):
+                ai_raw = cdir / "ai_broll.mp4"
+                try:
+                    if ai_raw.exists():
+                        ai_raw.unlink()
+                except Exception:
+                    pass
+                okv, vmsg = visual.generate_video(cfg, _ai_video_prompt(content, st), ai_raw, duration=int(round(ai_dur)))
+                if okv and ai_raw.exists() and engines.probe(str(ai_raw)).get("ok"):
+                    seg = cdir / "ai_intro.mp4"
+                    oki, _logi = encode_ai_intro(ai_raw, overlay, seg, ai_dur)
+                    if oki:
+                        ai_intro = seg
+                    else:
+                        ai_note = "AI 视频编码失败，已回退模板"
+                else:
+                    ai_note = f"AI 视频生成未成功，已回退模板（{str(vmsg)[:50]}）"
+            include_cover = ai_intro is None
+            slides = make_slides(content, cdir / "slides", cfg, include_cover=include_cover)
+            # 旁白先合成，时长不够则拉长每页停留，确保旁白完整
+            voice = audio.prepare_voice(cfg, content, cdir / "audio")
+            per = 4.0
+            base_ai = ai_dur if ai_intro is not None else 0.0
+            total = base_ai + per * len(slides)
+            vdur = float(voice.get("duration") or 0)
+            if vdur and vdur + 1.0 > total:
+                per = max(4.0, (vdur + 1.4 - base_ai) / max(1, len(slides)))
+                total = base_ai + per * len(slides)
+            bgm = audio.make_bgm(cdir / "audio" / "bgm.wav", total, seed=f"{row['day']}-{cid}", mood=STYLES.index(st) if st in STYLES else 0)
+            aud_path = audio.mix_voice_and_bgm(voice.get("path") or "", bgm, cdir / "audio", total)
+            slides_mp4 = cdir / "slides_video.mp4"
+            ok, log = encode_slides(slides, slides_mp4, per=per)
             if not ok:
                 return {"ok": False, "error": "主题成片编码失败：" + log[-300:]}
+            if ai_intro is not None:
+                merged = cdir / "merged.mp4"
+                okc, logc = concat_videos([ai_intro, slides_mp4], merged)
+                if not okc:
+                    return {"ok": False, "error": "AI 开场拼接失败：" + logc[-300:]}
+            else:
+                merged = slides_mp4
+            out = cdir / "video.mp4"
+            okm, logm = mux_audio(merged, aud_path, out, total)
+            if not okm:
+                return {"ok": False, "error": "音轨合成失败：" + logm[-300:]}
             cov = cdir / "cover.jpg"
-            Image.open(slides[0]).convert("RGB").save(cov, "JPEG", quality=90)
+            if not (ai_intro is not None and _extract_cover(out, cov, 1.0)):
+                Image.open(slides[0]).convert("RGB").save(cov, "JPEG", quality=90)
+            parts = ["主题成片", f"模板「{st['name']}」"]
+            if ai_intro is not None:
+                parts.append("AI 视频开场")
+            parts.append("配乐+旁白" if voice.get("ok") else "配乐")
+            if ai_note:
+                parts.append(ai_note)
             result.update(
                 type_used="theme",
                 video_path=_rel(out),
                 cover_path=_rel(cov),
-                duration=4.0 * len(slides),
+                duration=round(total, 1),
                 size_kb=int(out.stat().st_size / 1024),
                 width=W,
                 height=H,
                 material_ids=[],
-                source_note=f"主题成片 · 模板「{style_name(content)}」",
+                source_note=" · ".join(parts),
             )
         if ctype == "card":
             cards = make_cards(content, cdir / "cards", cfg)

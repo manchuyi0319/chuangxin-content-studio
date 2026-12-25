@@ -85,7 +85,9 @@ CREATE TABLE IF NOT EXISTS metrics (
   comments INTEGER DEFAULT 0,
   saves INTEGER DEFAULT 0,
   leads INTEGER DEFAULT 0,
-  collected_at TEXT
+  collected_at TEXT,
+  source TEXT DEFAULT 'csv',        -- csv / maitian_account / maitian_episode / manual
+  external_id TEXT DEFAULT ''       -- 幂等导入键
 );
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,6 +128,16 @@ def conn() -> sqlite3.Connection:
 def init_db() -> None:
     c = conn()
     c.executescript(SCHEMA)
+    # 老库补列（metrics 数据来源与幂等键）
+    try:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(metrics)").fetchall()}
+        if "source" not in cols:
+            c.execute("ALTER TABLE metrics ADD COLUMN source TEXT DEFAULT 'csv'")
+        if "external_id" not in cols:
+            c.execute("ALTER TABLE metrics ADD COLUMN external_id TEXT DEFAULT ''")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_metrics_source ON metrics(source, external_id)")
+    except Exception:
+        pass
     c.commit()
 
 

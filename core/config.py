@@ -103,14 +103,29 @@ def default_config() -> dict:
             "timeout": 60,
         },
         "visual": {
-            "enabled": False,
-            "base_url": "",
-            "model": "",
-            "api_key": "",
-            "size": "1024x1536",
-            "timeout": 150,
+            "image": {
+                "enabled": False, "provider": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-image-1", "api_key": "",
+                "size": "1024x1536", "path": "/images/generations", "extra_json": "", "response_path": "", "timeout": 150,
+            },
+            "video": {
+                "enabled": False, "provider": "ark", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+                "model": "doubao-seedance-1-0-pro-250528", "api_key": "",
+                "access_key": "", "secret_key": "", "group_id": "", "duration": 5, "ratio": "9:16",
+                "endpoint": "", "poll_endpoint": "", "request_template": "", "headers_json": "",
+                "task_id_path": "id", "status_path": "status", "success_values": "succeeded,success,completed,done",
+                "video_url_path": "video_url", "extra_json": "", "timeout": 600,
+            },
         },
-        "schedule": {"daily_time": "06:30", "poll_minutes": 30, "catch_up": True},
+        "tts": {
+            "enabled": False,
+            "base_url": "https://api.openai.com/v1",
+            "model": "tts-1",
+            "voice": "alloy",
+            "api_key": "",
+            "path": "/audio/speech",
+            "speed": 1.0,
+        },
+        "schedule": {"daily_time": "06:30", "metrics_time": "07:00", "metrics_auto": True, "poll_minutes": 30, "catch_up": True},
         "update": {"auto": True, "poll_minutes": 5, "source_dir": "", "apply_on_idle": True},
         "desktop": {"autostart": False, "close_to_tray": True},
         "publish": {"daily_count": 3},
@@ -146,7 +161,41 @@ def load_config() -> dict:
     # 老配置补全：如果素材目录为空且能自动发现，补一次
     if not cfg.get("material_dirs"):
         cfg["material_dirs"] = _guess_material_dirs()
+    _migrate_visual(cfg)
     return cfg
+
+
+def _migrate_visual(cfg: dict) -> None:
+    """兼容 v0.3 之前的扁平 visual 配置：把顶层 key 并入 visual.image。"""
+    vis = cfg.get("visual")
+    if not isinstance(vis, dict):
+        return
+    if not isinstance(vis.get("image"), dict):
+        vis["image"] = {}
+    img = vis["image"]
+    legacy_keys = ("enabled", "base_url", "model", "api_key", "size", "timeout")
+    if any(k in vis for k in ("base_url", "api_key", "model")):
+        if not img.get("base_url") and vis.get("base_url"):
+            img["base_url"] = vis.get("base_url")
+        if not img.get("model") and vis.get("model"):
+            img["model"] = vis.get("model")
+        if not img.get("api_key") and vis.get("api_key"):
+            img["api_key"] = vis.get("api_key")
+        if vis.get("size"):
+            img["size"] = vis.get("size")
+        if vis.get("enabled") and img.get("enabled") is False:
+            img["enabled"] = True
+        img.setdefault("provider", "openai")
+        img.setdefault("path", "/images/generations")
+    for k in legacy_keys:
+        vis.pop(k, None)
+    if not isinstance(vis.get("video"), dict):
+        vis["video"] = {}
+    if not isinstance(cfg.get("tts"), dict):
+        cfg["tts"] = {}
+    sch = cfg.setdefault("schedule", {})
+    sch.setdefault("metrics_time", "07:00")
+    sch.setdefault("metrics_auto", True)
 
 
 def save_config(cfg: dict) -> None:

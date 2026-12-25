@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import platform
+import re
 import shutil
 import sys
 import webbrowser
@@ -11,8 +13,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import APP_NAME, __version__
+from . import audio, visual
 from . import config as cfgmod
-from . import db, engines, materials, media_server, metrics, packer, paths, pipeline, qc, scheduler, scripts, topics, updater
+from . import db, engines, maitian, materials, media_server, metrics, packer, paths, pipeline, qc, scheduler, scripts, topics, updater
 
 TYPE_NAMES = {"clip": "真实素材切片", "theme": "主题成片", "card": "小红书图文卡"}
 
@@ -102,11 +105,36 @@ class Api:
         llm["has_key"] = bool(llm.get("api_key"))
         llm["api_key"] = "********" if llm.get("api_key") else ""
         out["llm"] = llm
-        vis = dict(cfg.get("visual", {}))
-        vis["has_key"] = bool(vis.get("api_key"))
-        vis["api_key"] = "********" if vis.get("api_key") else ""
-        out["visual"] = vis
+        vis = cfg.get("visual", {}) or {}
+        im = dict(vis.get("image", {}) or {})
+        vd = dict(vis.get("video", {}) or {})
+        im["has_key"] = bool(im.get("api_key"))
+        im["api_key"] = "********" if im.get("api_key") else ""
+        vd["has_key"] = bool(vd.get("api_key"))
+        vd["api_key"] = "********" if vd.get("api_key") else ""
+        vd["has_access_key"] = bool(vd.get("access_key"))
+        vd["access_key"] = "********" if vd.get("access_key") else ""
+        vd["has_secret_key"] = bool(vd.get("secret_key"))
+        vd["secret_key"] = "********" if vd.get("secret_key") else ""
+        out["visual"] = {"image": im, "video": vd}
+        tts = dict(cfg.get("tts", {}) or {})
+        tts["has_key"] = bool(tts.get("api_key"))
+        tts["api_key"] = "********" if tts.get("api_key") else ""
+        out["tts"] = tts
         return out
+
+    def _api_status(self, cfg: dict) -> dict:
+        vis = cfg.get("visual", {}) or {}
+        im = vis.get("image", {}) or {}
+        vd = vis.get("video", {}) or {}
+        tts = cfg.get("tts", {}) or {}
+        llm = cfg.get("llm", {}) or {}
+        return {
+            "llm": {"enabled": bool(llm.get("enabled") and llm.get("api_key")), "model": llm.get("model", "")},
+            "image": {"enabled": visual.image_enabled(cfg), "provider": im.get("provider", ""), "model": im.get("model", "")},
+            "video": {"enabled": visual.video_enabled(cfg), "provider": vd.get("provider", ""), "model": vd.get("model", "")},
+            "tts": {"enabled": audio.tts_enabled(cfg), "model": tts.get("model", ""), "voice": tts.get("voice", "")},
+        }
 
     def _content_ui(self, row: dict) -> dict:
         copy = db.jloads(row.get("copy_json") or "{}", {})
@@ -137,6 +165,11 @@ class Api:
         cfg = cfgmod.load_config()
         day = db.today()
         emap = engines.engine_map(cfg)
+        summ = metrics.summary()
+        try:
+            mt = maitian.status(cfg)
+        except Exception:  # noqa: BLE001
+            mt = {"ready": False, "initialized": False, "last_collect": "", "import": {}}
         return {
             "app": {
                 "name": cfg.get("app_name", APP_NAME),
@@ -150,12 +183,22 @@ class Api:
                 "app_root": str(paths.app_root()),
                 "frozen": paths.is_frozen(),
             },
-            "summary": metrics.summary(),
+            "summary": summ,
             "engines": list(emap.values()),
             "engine_modes": {k: {"ready": v["ready"], "mode": v["mode"], "note": v["note"]} for k, v in emap.items()},
             "update": updater.state_for_ui(cfg),
             "pipeline": pipeline.snapshot(),
             "config_public": self._public_config(cfg),
+            "data_source": {
+                "maitian_ready": bool(mt.get("ready")),
+                "maitian_initialized": bool(mt.get("initialized")),
+                "maitian_last_collect": mt.get("last_collect", ""),
+                "maitian_import": mt.get("import", {}),
+                "backfill": summ.get("backfill_count", 0),
+                "sources": summ.get("sources", {}),
+            },
+            "api_status": self._api_status(cfg),
+            "maitian_job": maitian.job_state(),
         }
 
     def today(self) -> dict:
@@ -193,7 +236,29 @@ class Api:
         return res
 
     def pipeline_status(self) -> dict:
-        return {"pipeline": pipeline.snapshot(), "summary": metrics.summary()}
+        return {"pipeline": pipeline.snapshot(), "summary": metrics.summary(), "maitian_job": maitian.job_state()}
+
+    def pipeline_logs(self) -> dict:
+        runs = db.q("SELECT id, day, kind, status, detail, started_at, finished_at FROM runs ORDER BY id DESC LIMIT 20")
+        for r in runs:
+            detail = r.get("detail") or ""
+            r["summary"] = detail if not detail.startswith("{") else db.jloads(detail, {})
+            try:
+                if r.get("started_at") and r.get("finished_at"):
+                    a = datetime.strptime(r["started_at"][:19], "%Y-%m-%d %H:%M:%S")
+                    b = datetime.strptime(r["finished_at"][:19], "%Y-%m-%d %H:%M:%S")
+                    r["seconds"] = int((b - a).total_seconds())
+                else:
+                    r["seconds"] = None
+            except Exception:
+                r["seconds"] = None
+        return {"runs": runs, "current": pipeline.snapshot()}
+
+    def retry_content(self, cid: int) -> dict:
+        res = pipeline.retry_one(int(cid))
+        if res.get("ok"):
+            res["content"] = next((c for c in self._today_contents(db.today()) if c["id"] == int(cid)), None)
+        return res
 
     # ---------------- 发布台动作 ----------------
 
@@ -221,6 +286,70 @@ class Api:
             return {"ok": False, "error": "只有已跳过内容可恢复"}
         db.ex("UPDATE contents SET status='ready', updated_at=? WHERE id=?", (db.now(), cid))
         return {"ok": True}
+
+    def content_detail(self, cid: int) -> dict:
+        c = db.one("SELECT * FROM contents WHERE id=?", (cid,))
+        if not c:
+            return {"ok": False, "error": "内容不存在"}
+        ui = self._content_ui(c)
+        mats = []
+        for mid in db.jloads(c.get("material_ids") or "[]", []):
+            m = db.one("SELECT id, path, title, kind, duration, source, biz, authorized, desensitized FROM materials WHERE id=?", (mid,))
+            if m:
+                mats.append(m)
+        timeline = []
+        for line in str(c.get("script") or "").splitlines():
+            mm = re.match(r"^\s*(\d+[–\-—]\d+s)\s*(钩子|要点[①②③]|收尾)[：:]\s*(.+)$", line.strip())
+            if mm:
+                timeline.append({"range": mm.group(1), "label": mm.group(2), "text": mm.group(3).strip()})
+        td = paths.workspace() / "outbox" / c["day"] / f"c{c['id']:04d}"
+        files = []
+        for label, fp in [
+            ("成片", paths.workspace() / (c.get("video_path") or "_none_")),
+            ("封面", paths.workspace() / (c.get("cover_path") or "_none_")),
+            ("发布包", td / "发布包.md"),
+            ("文案 JSON", td / "copy.json"),
+            ("逐项清单", td / "checklist.md"),
+        ]:
+            if fp.exists():
+                files.append({"label": label, "name": fp.name, "kb": int(fp.stat().st_size / 1024) or 1})
+        for rel in db.jloads(c.get("cards_json") or "[]", []):
+            fp = paths.workspace() / rel
+            if fp.exists():
+                files.append({"label": "图文卡", "name": fp.name, "kb": int(fp.stat().st_size / 1024)})
+        return {"ok": True, "content": ui, "materials": mats, "timeline": timeline, "files": files}
+
+    def export_day(self, day: str = "") -> dict:
+        day = day or db.today()
+        rows = db.q("SELECT * FROM contents WHERE day=? AND status IN ('ready','published') ORDER BY slot", (day,))
+        if not rows:
+            return {"ok": False, "error": "这一天还没有可导出的成品"}
+        outdir = paths.workspace() / "exports" / f"发布_{day}"
+        outdir.mkdir(parents=True, exist_ok=True)
+        n = 0
+        for c in rows:
+            safe = re.sub(r"[\\/:*?\"<>|\s]+", "_", (c.get("title") or f"c{c['id']}"))[:24]
+            sub = outdir / f"c{c['id']:04d}_{safe}"
+            sub.mkdir(parents=True, exist_ok=True)
+            src_dir = paths.workspace() / "outbox" / c["day"] / f"c{c['id']:04d}"
+            for name in ("发布包.md", "copy.json", "checklist.md"):
+                sp = src_dir / name
+                if sp.exists():
+                    shutil.copy2(sp, sub / name)
+            if c.get("video_path"):
+                vp = paths.workspace() / c["video_path"]
+                if vp.exists():
+                    shutil.copy2(vp, sub / "成片.mp4")
+            if c.get("cover_path"):
+                cp = paths.workspace() / c["cover_path"]
+                if cp.exists():
+                    shutil.copy2(cp, sub / "封面.jpg")
+            for i, rel in enumerate(db.jloads(c.get("cards_json") or "[]", []), 1):
+                fp = paths.workspace() / rel
+                if fp.exists():
+                    shutil.copy2(fp, sub / f"图文卡_{i}.png")
+            n += 1
+        return {"ok": True, "count": n, "path": str(outdir), "name": outdir.name, "opened": _open_path(outdir)}
 
     def open_publish(self, platform: str) -> dict:
         meta = cfgmod.PLATFORMS.get(platform)
@@ -286,9 +415,41 @@ class Api:
 
     # ---------------- 选题池 ----------------
 
+    def _enrich_topics(self, items: list[dict], day: str) -> list[dict]:
+        cfg = cfgmod.load_config()
+        sel = [t for t in items if t["status"] == "selected" and not t["used"]]
+        order = {t["id"]: i for i, t in enumerate(sel)}
+        clip_srcs = materials.find_clip_sources(cfg)
+        v_on = visual.video_enabled(cfg)
+        for t in items:
+            ctype, note = None, ""
+            if t.get("content_id"):
+                c = db.one("SELECT type, source_note FROM contents WHERE id=?", (t["content_id"],))
+                if c:
+                    ctype = c["type"]
+                    note = c.get("source_note") or ""
+            if not ctype:
+                if t["status"] == "selected":
+                    ctype = ["clip", "theme", "card"][order.get(t["id"], 0) % 3]
+                else:
+                    ctype = "clip" if (t["status"] == "candidate" and clip_srcs) else "theme"
+            if not note:
+                if ctype == "clip" and clip_srcs:
+                    h = int(hashlib.md5(f"{day}-{t['title']}".encode("utf-8")).hexdigest()[:6], 16) % len(clip_srcs)
+                    mat = clip_srcs[h]
+                    note = f"随机匹配素材：{Path(mat['path']).name}（{int(float(mat['duration']))}s）"
+                elif ctype == "theme":
+                    note = "品牌模板成片（配乐）" + (" · 可接 AI 视频开场" if v_on else "")
+                elif ctype == "card":
+                    note = "小红书 3 张图文卡"
+                elif ctype == "clip":
+                    note = "素材库暂无可用切片源，将自动降级为模板成片"
+            t["preview"] = {"type": ctype, "type_name": TYPE_NAMES.get(ctype, "内容"), "note": note}
+        return items
+
     def topics_page(self) -> dict:
         day = db.today()
-        items = topics.list_topics(day)
+        items = self._enrich_topics(topics.list_topics(day), day)
         sel = [t for t in items if t["status"] == "selected" and not t["used"]]
         used = [t for t in items if t["used"]]
         has_content = db.one("SELECT COUNT(*) n FROM contents WHERE day=?", (day,))["n"] > 0
@@ -355,7 +516,13 @@ class Api:
 
     def metrics_page(self) -> dict:
         rep = db.kv_get("last_report", "")
-        return {"summary": metrics.summary(), "rows": metrics.content_rows(30), "report": rep, "has_report": bool(rep)}
+        cfg = cfgmod.load_config()
+        try:
+            mt = maitian.status(cfg)
+        except Exception:  # noqa: BLE001
+            mt = {}
+        return {"summary": metrics.summary(), "rows": metrics.content_rows(30), "report": rep, "has_report": bool(rep),
+                "sources": metrics.sources(), "maitian": {"ready": mt.get("ready"), "initialized": mt.get("initialized"), "last_collect": mt.get("last_collect", ""), "import": mt.get("import", {})}}
 
     def import_metrics(self) -> dict:
         p = _tk_dialog("file", "选择数据 CSV（列：content_id,day,platform,title,plays,likes,comments,saves,leads）", [("CSV 文件", "*.csv"), ("所有文件", "*.*")])
@@ -376,6 +543,61 @@ class Api:
         res = metrics.collect_maitian(cfgmod.load_config())
         res["page"] = self.metrics_page()
         return res
+
+    # ---------------- 账号与数据源（麦田只读采集） ----------------
+
+    def data_sources_page(self) -> dict:
+        cfg = cfgmod.load_config()
+        st = maitian.status(cfg)
+        summ = metrics.summary()
+        return {
+            "maitian": st,
+            "job": maitian.job_state(),
+            "sources": metrics.sources(),
+            "import": st.get("import") or {},
+            "api": self._api_status(cfg),
+            "schedule": {"metrics_time": cfg.get("schedule", {}).get("metrics_time", "07:00"), "metrics_auto": cfg.get("schedule", {}).get("metrics_auto", True)},
+            "backfill": summ.get("backfill_due", []),
+            "backfill_count": summ.get("backfill_count", 0),
+            "maitian_last_collect": db.kv_get("maitian_last_collect", ""),
+        }
+
+    def maitian_init(self, force: bool = False) -> dict:
+        res = maitian.init_config(cfgmod.load_config(), force=bool(force))
+        res["page"] = self.data_sources_page()
+        return res
+
+    def maitian_login(self, only: str = "") -> dict:
+        res = maitian.login(cfgmod.load_config(), str(only or ""))
+        res["page"] = self.data_sources_page()
+        return res
+
+    def maitian_doctor(self, only: str = "") -> dict:
+        res = maitian.doctor(cfgmod.load_config(), str(only or ""))
+        res["page"] = self.data_sources_page()
+        return res
+
+    def maitian_collect(self) -> dict:
+        res = maitian.collect_async(cfgmod.load_config(), trigger="manual")
+        res["job"] = maitian.job_state()
+        return res
+
+    def maitian_import(self) -> dict:
+        res = metrics.collect_maitian(cfgmod.load_config())
+        res["page"] = self.data_sources_page()
+        res["metrics"] = self.metrics_page()
+        return res
+
+    def maitian_open_dir(self, key: str = "dir") -> dict:
+        cfg = cfgmod.load_config()
+        if key == "profile":
+            p = paths.workspace() / "maitian" / "chrome-profile"
+            p.mkdir(parents=True, exist_ok=True)
+        else:
+            p = maitian.dir_of(cfg)
+        if not Path(p).exists():
+            return {"ok": False, "error": "目录不存在"}
+        return {"ok": _open_path(p), "path": str(p)}
 
     def generate_weekly(self) -> dict:
         w = metrics.weekly()
@@ -460,16 +682,52 @@ class Api:
                 return {"ok": False, "error": "启用大模型前需要填写 API Key"}
         vis = patch.get("visual")
         if isinstance(vis, dict):
-            vkey = vis.get("api_key")
-            if vkey in ("********", None):
-                vis.pop("api_key", None)
-            if vis.get("enabled"):
-                merged = dict(cfg_old.get("visual", {}))
-                merged.update(vis)
-                if not (merged.get("base_url") and merged.get("model") and merged.get("api_key")):
+            old_vis = cfg_old.get("visual", {}) or {}
+            im = vis.get("image")
+            if isinstance(im, dict):
+                if im.get("api_key") in ("********", None):
+                    im.pop("api_key", None)
+                merged = dict(old_vis.get("image", {}) or {})
+                merged.update(im)
+                if not isinstance(merged.get("enabled"), bool):
+                    merged["enabled"] = bool(merged.get("enabled"))
+                if merged.get("enabled") and not (merged.get("base_url") and merged.get("model") and merged.get("api_key")):
                     return {"ok": False, "error": "启用 AI 配图前需要填写 Base URL、模型与 API Key"}
+            vd = vis.get("video")
+            if isinstance(vd, dict):
+                for k in ("api_key", "access_key", "secret_key"):
+                    if vd.get(k) in ("********", None):
+                        vd.pop(k, None)
+                merged = dict(old_vis.get("video", {}) or {})
+                merged.update(vd)
+                if merged.get("enabled"):
+                    prov = merged.get("provider") or "custom"
+                    if not merged.get("base_url"):
+                        return {"ok": False, "error": "启用 AI 视频前需要填写 Base URL"}
+                    if prov == "custom":
+                        if not (merged.get("endpoint") and merged.get("poll_endpoint")):
+                            return {"ok": False, "error": "自定义视频接口需要填写「提交地址」和「查询地址模板」"}
+                        if not merged.get("request_template"):
+                            return {"ok": False, "error": "自定义视频接口需要填写「请求 JSON 模板」"}
+                    else:
+                        if not merged.get("model"):
+                            return {"ok": False, "error": "启用 AI 视频前需要填写模型名"}
+                        if prov == "kling":
+                            if not ((merged.get("access_key") and merged.get("secret_key")) or merged.get("api_key")):
+                                return {"ok": False, "error": "可灵需要填写 Access Key + Secret Key（或 API Key）"}
+                        elif not merged.get("api_key"):
+                            return {"ok": False, "error": "启用 AI 视频前需要填写 API Key"}
+            patch["visual"] = {k: v for k, v in vis.items() if k in ("image", "video")}
+        tts = patch.get("tts")
+        if isinstance(tts, dict):
+            if tts.get("api_key") in ("********", None):
+                tts.pop("api_key", None)
+            merged = dict(cfg_old.get("tts", {}) or {})
+            merged.update(tts)
+            if merged.get("enabled") and not (merged.get("base_url") and merged.get("api_key")):
+                return {"ok": False, "error": "启用旁白配音前需要填写 Base URL 与 API Key"}
         # 只接受已知配置键
-        allowed = {"llm", "visual", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
+        allowed = {"llm", "visual", "tts", "schedule", "update", "desktop", "publish", "engines", "copy", "app_name", "company"}
         clean = {k: v for k, v in patch.items() if k in allowed}
         old = cfgmod.load_config()
         cfg = cfgmod.merge_and_save(clean)

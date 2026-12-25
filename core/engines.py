@@ -32,7 +32,7 @@ def ffmpeg_bin(cfg: dict | None = None) -> str:
     return w or "ffmpeg"
 
 
-def run(cmd: list[str], timeout: int = 900, cwd: str | None = None) -> tuple[int, str]:
+def run(cmd: list[str], timeout: int = 900, cwd: str | None = None, env: dict | None = None) -> tuple[int, str]:
     """执行外部命令，返回 (returncode, 合并输出尾部)。"""
     flags = 0
     if os.name == "nt":
@@ -45,6 +45,7 @@ def run(cmd: list[str], timeout: int = 900, cwd: str | None = None) -> tuple[int
             stderr=subprocess.STDOUT,
             timeout=timeout,
             creationflags=flags,
+            env=env,
         )
         out = p.stdout.decode("utf-8", "replace")
         return p.returncode, out[-4000:]

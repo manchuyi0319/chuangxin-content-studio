@@ -1,8 +1,8 @@
 # 创芯内容台 · chuangxin-content-studio
 
-Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动完成 数据回流 → 选题 → 脚本/文案 → 剪辑/成片/图文卡 → 7 项质检 → 上架发布台，人只在应用里做最后一步「复制粘贴发布」**。
+Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动完成 数据回流 → 选题 → 脚本/文案 → 剪辑/成片/图文卡（含配乐/旁白）→ 7 项质检 → 上架发布台，人只在应用里做最后一步「复制粘贴发布」**。
 
-> 状态：**v0.3.0**（v0.2.0 完整桌面版 + 视觉模板轮换 + 可选 AI 配图 / 文案 API + 发布台预览加大）。
+> 状态：**v0.4.0**（v0.3 视觉模板轮换 + AI 配图；v0.4 新增 麦田只读采集接入、AI 视频/AI 配图多服务商协议、成片配乐与 TTS 旁白、详情/日志抽屉、单条重试、批量导出、回填提醒）。
 > 许可证：**MIT**。仓库：`https://github.com/manchuyi0319/chuangxin-content-studio`。
 
 ## 直接运行（本机）
@@ -15,27 +15,39 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 
 > 排障：若个别受限桌面 / 管理员令牌下窗口空白，是 WebView2 渲染进程沙箱起不来；`main.py` 已内置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--no-sandbox`（应用只加载自带页面与 127.0.0.1 本地媒体），正常无需手动设置。若仍异常看 `workspace\logs\app.log` 是否出现「界面已加载」。
 
-## 已实现（v0.3.0）
+## 已实现（v0.4.0）
 
 | 页面 | 能做什么 |
 |---|---|
-| 今日发布 | 3 条成品卡片：竖屏视频/图文卡预览、抖音/视频号/小红书 tab 一键复制标题/正文/话题/首评、导出成片/图文卡/封面、打开发布页与发布包（Markdown）、核对清单、标记已发布 / 跳过 / 恢复、质检明细 |
+| 今日发布 | 3 条成品卡片：竖屏视频/图文卡预览（可播放，带声音）、抖音/视频号/小红书 tab 一键复制标题/正文/话题/首评、导出成片/图文卡/封面、打开发布页与发布包（Markdown）、核对清单、标记已发布 / 跳过 / 恢复、质检明细；**详情抽屉**（镜头时间线、质检明细、引用素材、产出文件、三平台文案快照）、**重试这条**、**导出今日全部**、**流水线日志**、发布超 24h 未回流提醒 |
 | 内容日历 | 最近 14 天每天的产出与状态 |
-| 选题池 | 每日自动评分选题、业务线均衡选 3 条、候选重掷、采用/丢弃、已产出回溯 |
+| 选题池 | 每日自动评分选题、业务线均衡选 3 条、候选重掷、采用/丢弃、已产出回溯；**每条显示匹配素材与预计成片形态**（切片来源/时长、主题模板、图文卡） |
 | 素材库 | 扫描/添加素材文件夹、视频与图片索引（时长/分辨率/大小）、授权与脱敏开关；未授权/未脱敏的素材会被质检拦截 |
-| 数据复盘 | 待发/已发/播放/点赞/评论/线索汇总、CSV 模板与导入、麦田只读采集入口、一键周报（Markdown 存 `exports/`） |
-| 设置 | 开源引擎状态与目录、大模型（可选，不填走本地模板）、AI 视觉生成（可选，OpenAI 兼容 `/images/generations`）、每日调度与开机自启、关闭最小化托盘、自动更新（共享目录/收件箱/选择更新包）、口径与红线 |
+| 数据复盘 | 待发/已发/播放/点赞/评论/线索汇总、**麦田采集与 CSV 导入分来源统计**、CSV 模板与导入、从麦田同步（不联网）、一键周报（Markdown 存 `exports/`） |
+| 账号与数据源 | 麦田只读采集总控：环境体检（源码/Node/Chrome/配置/库）、初始化麦田配置、打开登录页、体检登录态、立即采集（只读）、同步到看板、各平台账号状态（已登录/登录过期/已采集条数）、AI 能力灯（大模型/配图/视频/旁白）、CSV 兜底与目录快捷入口 |
+| 设置 | 开源引擎状态与目录、大模型（可选，不填走本地模板）、**AI 配图多服务商**（OpenAI 兼容 / 火山方舟 Seedream / 自定义）、**AI 视频多协议**（方舟 Seedance / 可灵 Kling / 海螺 MiniMax / OpenAI 视频 / 自定义异步任务模板）、**旁白配音 TTS**（OpenAI 兼容 `/audio/speech`）、每日调度与定时采集、开机自启、关闭最小化托盘、自动更新、口径与红线 |
 
-**流水线**（`core/pipeline.py`）：数据回流 → 选题定稿 → 脚本与三平台文案 → 渲染（切片 `clip` / 主题成片 `theme` / 图文卡 `card`）→ 质检闸门（最多 2 次自动改稿重做）→ 装配发布包。日志与结果落 `runs` 表。
+顶部工具栏可**折叠侧栏**；左下角状态按钮直达「账号与数据源」。
 
-**质检 7 项硬闸门**（`core/qc.py`，无静默放行开关）：AI 标识 · 价格口径（只允许对外公开价，拦截成本价/渠道价/返佣等敏感词及任何未授权价格数字）· 禁用词/承诺（禁包就业月入过万等）· 事实查库（政策 35 条 / 作品 46 部 / 板块 7 个）· 素材授权与脱敏 · 近 30 天同质化 · 平台规格（标题字数、1080×1920、8–90s、图文卡 3 张）。
+**流水线**（`core/pipeline.py`）：数据回流（麦田入库 + CSV） → 选题定稿 → 脚本与三平台文案 → 渲染（切片 `clip` / 主题成片 `theme` / 图文卡 `card`）→ 质检闸门（最多 2 次自动改稿重做）→ 装配发布包。日志与结果落 `runs` 表；流水线栏「日志」可看当前步骤、实时日志与最近 20 次运行耗时/结果，失败单条可在卡片上「重试这条」（只重做这一条，不重跑全天）。
 
-**渲染**（`core/render.py`）：
-- `clip`：真实素材切片 + 统一叠加层（品牌胶囊、标题卡、AI 生成角标、声明），1080×1920 / 30fps / H.264 / faststart；封面自动抽真实画面帧
-- `theme`：5 张品牌图卡（封面 + 3 要点 + 收尾）→ 20s 竖屏成片
-- `card`：小红书 3 张图文卡（1080×1440）
+**质检 7 项硬闸门**（`core/qc.py`，无静默放行开关）：AI 标识 · 价格口径（只允许对外公开价，拦截成本价/渠道价/返佣等敏感词及任何未授权价格数字）· 禁用词/承诺（禁包就业月入过万等）· 事实查库（政策 35 条 / 作品 46 部 / 板块 7 个）· 素材授权与脱敏 · 近 30 天同质化 · 平台规格（标题字数、1080×1920、8–90s、图文卡 3 张、**成片必须有音轨**）。
+
+**渲染与声音**（`core/render.py` + `core/audio.py`）：
+- `clip`：真实素材切片 + 统一叠加层（品牌胶囊、标题卡、AI 生成角标、声明），1080×1920 / 30fps / H.264 / faststart；封面自动抽真实画面帧；**原片无音轨时自动补配乐**
+- `theme`：品牌图卡幻灯片 → 20s 竖屏成片，**必带音轨**：内置合成的轻氛围配乐（4 套和声走向，按内容 seed 选；纯标准库生成，不联网）＋ 可选 TTS 旁白（旁白更长时自动拉长画面停留）→ ffmpeg 混音；可再接 **AI 视频开场**（AI 生成 9:16 片段裁切叠品牌层后接在幻灯片前，失败自动回退模板）
+- `card`：小红书 3 张图文卡（1080×1440），无需音轨
 - **视觉模板**：4 套配色（深海蓝 / 极光青 / 暮光紫 / 晨曦橙）× 4 种排版（左上 / 居中 / 底部大字 / 白卡面板），同一天 3 条按 slot 保证配色不重复、跨天换色；标题自动缩放避免孤字
-- **可选 AI 配图**：设置里填 OpenAI 兼容图像接口后，每期封面先由模型生成底图，再叠加蒙版、标题、LOGO 与 AI 标识；关闭或失败自动回退模板
+- **可选 AI 配图 / AI 视频**：设置里按服务商填好接口即可启用；未配置或调用失败自动回退本地模板/配乐，不阻塞出片
+- **AIGC 声明**：成片角标、文案声明、图文卡声明由质检强制校验
+
+**数据源（`core/maitian.py`，A 为主 + CSV 兜底）**：
+- 接入 `engine/maitian`（麦田，MIT）做**只读采集**：读取已登录账号后台的作品播放/互动数据，写入麦田本机库 `engine/maitian/data/hub.db`，再同步进本应用 `metrics` 表（标记 `source=maitian_account / maitian_episode`，按标题匹配到本应用内容，可重复同步不重复计）。
+- 首次使用：`账号与数据源 → 初始化麦田配置 → 打开登录页`（自动打开专用 Chrome 并带应用商店页；在专用 Chrome 里安装「麦田发布助手」扩展，只用于读页面数据）→ 扫码登录 抖音 / 小红书 / B站 → 关闭该浏览器 → `体检登录态` → `立即采集（只读）`。
+- 之后每天到 `设置 → 调度 → 数据采集时间`（默认 07:00）自动采集并入库（可在设置关闭）；也可随时手动「立即采集 / 同步到看板」。
+- **只读红线**：不发布、不模拟登录发布、不填表、不保存平台密码；采集范围只放抖音/小红书/B站的账号作品与已发布作品。
+- 兜底：`数据复盘 → 导入数据 CSV`（列：`content_id, day, platform, title, plays, likes, comments, saves, leads`），任何时候都能用。
+- 打包版/同事机：更新包不含 `engine\`，要启用麦田采集需把 `engine\maitian` 源码目录放到程序目录的 `engine\maitian`（或设置 `engines.maitian` 指向已有目录），并安装 Node.js ≥ 22.5 与本机 Chrome；配置请在本机点「重写麦田配置」生成（不同机器路径/密钥不同）。
 
 **开源引擎**（`core/engines.py`，已克隆进 `engine/`，不入库）：AutoClip、MoneyPrinterTurbo、麦田。设置页自动探测：就绪 → 标「开源」并调用；未装依赖 → 标「兜底」走内置实现。详见 `docs/ENGINES.md`。
 
@@ -43,14 +55,14 @@ Windows 桌面端「自媒体内容自动化流水线」应用：**系统自动�
 
 ```
 main.py              入口：单实例、pywebview 窗口、托盘、调度、退出/更新协调
-core/                薄引擎（Python）：api / pipeline / render / qc / materials / topics / scripts / packer / metrics / updater / scheduler / media_server / engines / config / db / llm / visual
+core/                薄引擎（Python）：api / pipeline / render / audio / qc / materials / topics / scripts / packer / metrics / maitian / visual / updater / scheduler / media_server / engines / config / db / llm
 app/web/             界面静态资源（index.html / app.js / style.css / assets 含 LOGO 衍生图）
 updater/updater_main.py  独立更新器（打包为 updater.exe，仅标准库）
 scripts/             build.py（PyInstaller 打包）· release.py（生成更新 zip + 清单）· dev_server.py（浏览器预览）
 tests/               test_updater.py（更新 5 项闭环测试）
 docs/                ENGINES.md
-engine/              开源三件套 + 可选 ffmpeg（不入库）
-workspace/           用户数据（不入库）：config.json、data/ops.sqlite、outbox/、downloads/、exports/、logs/、backups/、updates/
+engine/              开源三件套 + 可选 ffmpeg（不入库）；maitian 的 config.json / data / chrome-profile 在 engine/maitian 与 workspace/maitian/
+workspace/           用户数据（不入库）：config.json、data/ops.sqlite、outbox/、downloads/、exports/、logs/、backups/、updates/、maitian/（专用 Chrome 目录与采集工程）
 version.json         版本号
 ```
 
@@ -59,9 +71,13 @@ version.json         版本号
 ```powershell
 python scripts/build.py          # → dist\创芯内容台\创芯内容台.exe + updater.exe + _internal\
 python scripts/release.py --notes "更新说明"
-# → dist\releases\创芯内容台-v0.3.0-win64.zip（根含 update.json + files.sha256）
+# → dist\releases\创芯内容台-v0.4.0-win64.zip（根含 update.json + files.sha256）
 python tests/test_updater.py     # 更新闭环：正常包 / 坏包拒绝 / 低版本拒绝 / 缺清单拒绝 / 失败回滚
 ```
+
+本机打包后需手动补两件（均不入更新包）：
+- `workspace/`：沿用开发态数据（同事机首次运行会自动生成全新 workspace）
+- `engine/maitian`（仅当要用麦田采集）：复制到 `dist\创芯内容台\engine\maitian`，并在界面里「重写麦田配置」
 
 ## 自动更新（程序自己覆盖旧版本）
 
@@ -82,5 +98,5 @@ python tests/test_updater.py     # 更新闭环：正常包 / 坏包拒绝 / 低
 - `main` 保持可运行；改动走短分支 `feat/xxx`、`fix/xxx`；一次提交只做一件事。
 - 发版：改 `version.json` 与 `core/__init__.py` → `scripts/build.py` → `scripts/release.py` → 传 Releases → 发 zip 或放共享目录。
 - **严禁入库**：`workspace/`、`engine/`、素材视频、客户资料、内部报价 / 渠道 / 成本文档、`.env` 与密钥、`dist/`、`build/`。
-- **红线（代码评审）**：不自动发布 / 不模拟登录 / 不自动填表；不绕过平台风控；质检闸门不许静默放行；AI 生成内容必带显式标识与声明；对外价格只引用口径库；更新器不得覆盖 `workspace/` 与 `engine/`。
+- **红线（代码评审）**：不自动发布 / 不模拟登录 / 不自动填表；不绕过平台风控；质检闸门不许静默放行；AI 生成内容必带显式标识与声明；对外价格只引用口径库；更新器不得覆盖 `workspace/` 与 `engine/`；麦田只读采集不得开启发布/互动/自动填表。
 - 许可证：MIT（见 LICENSE）。

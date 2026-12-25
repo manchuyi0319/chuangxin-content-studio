@@ -83,14 +83,28 @@ def run_sync(day: str | None = None, force: bool = False, trigger: str = "manual
             db.ex("UPDATE topics SET used=0, status='selected' WHERE day=? AND status='used'", (day,))
         materials.scan(cfg)
 
-        # 1) 数据回流
+        # 1) 数据回流：把麦田已采集的数据同步进看板（只读本地库，不联网、不阻塞）
         _set(0, "running", "检查数据源")
-        maitian = engines.engine_map(cfg).get("maitian", {})
-        if maitian.get("ready"):
-            _log("麦田已就绪：发布后可在「数据」页触发采集；本步跳过自动采集")
-            _set(0, "done", "麦田已就绪（待发布后采集）；今日不阻塞")
+        try:
+            from . import maitian as _mt
+
+            imp = _mt.import_metrics(cfg)
+        except Exception:  # noqa: BLE001
+            imp = {"ok": False}
+        if imp.get("ok") and imp.get("total", 0) > 0:
+            _log(f"已从麦田同步 {imp.get('total', 0)} 行数据（匹配内容 {imp.get('matched', 0)} 条）")
+            _set(0, "done", f"麦田已同步 {imp.get('total', 0)} 行；匹配 {imp.get('matched', 0)} 条内容")
         else:
-            _set(0, "done", "麦田未启用，数据走 CSV 导入（不阻塞流水线）")
+            try:
+                from . import maitian as _mt
+
+                mt_ready = _mt.status(cfg).get("ready")
+            except Exception:  # noqa: BLE001
+                mt_ready = False
+            if mt_ready:
+                _set(0, "done", "麦田已就绪（尚未采集）；数据走 CSV 兜底，不阻塞")
+            else:
+                _set(0, "done", "麦田未启用，数据走 CSV 导入（不阻塞流水线）")
 
         # 2) 选题定稿
         _set(1, "running", "生成 / 选取今日选题")
@@ -228,3 +242,54 @@ def start(day: str | None = None, force: bool = False, trigger: str = "manual") 
 
 def last_ready_count(day: str) -> int:
     return db.one("SELECT COUNT(*) n FROM contents WHERE day=? AND status IN ('ready','published')", (day,))["n"]
+
+
+def retry_one(cid: int) -> dict:
+    """单条重试：重新渲染并过质检闸门（不重跑整天流水线）。"""
+    cfg = cfgmod.load_config()
+    row = db.one("SELECT * FROM contents WHERE id=?", (cid,))
+    if not row:
+        return {"ok": False, "error": "内容不存在"}
+    if row["status"] == "published":
+        return {"ok": False, "error": "已发布内容不能重做"}
+    if snapshot().get("running"):
+        return {"ok": False, "error": "流水线正在运行，请稍后再试"}
+    day = row["day"]
+    db.ex("UPDATE contents SET status='rendering', error='', updated_at=? WHERE id=?", (db.now(), cid))
+    attempts = 0
+    while True:
+        cur = db.one("SELECT * FROM contents WHERE id=?", (cid,))
+        res = render.render_content(cid, cfg)
+        if not res.get("ok"):
+            db.ex("UPDATE contents SET status='failed', error=?, updated_at=? WHERE id=?", (str(res.get("error"))[:500], db.now(), cid))
+            return {"ok": False, "status": "failed", "error": str(res.get("error"))}
+        db.ex(
+            """UPDATE contents SET type=?, video_path=?, cover_path=?, cards_json=?, duration=?, size_kb=?, width=?, height=?,
+               material_ids=?, source_note=?, updated_at=? WHERE id=?""",
+            (res.get("type_used", cur["type"]), res.get("video_path", ""), res.get("cover_path", ""),
+             db.jdumps(res.get("cards", [])), res.get("duration", 0), res.get("size_kb", 0),
+             res.get("width", 1080), res.get("height", 1920), db.jdumps(res.get("material_ids", [])),
+             res.get("source_note", ""), db.now(), cid),
+        )
+        cur = db.one("SELECT * FROM contents WHERE id=?", (cid,))
+        qres = qc.check(cur)
+        if qres["passed"]:
+            db.ex("UPDATE contents SET status='ready', qc_json=?, qc_passed=1, qc_attempts=?, error='', updated_at=? WHERE id=?",
+                  (db.jdumps(qres), attempts, db.now(), cid))
+            packer.build(db.one("SELECT * FROM contents WHERE id=?", (cid,)))
+            return {"ok": True, "status": "ready", "score": qres["score"], "qc": qres}
+        bad = [x["name"] for x in qres["checks"] if not x["ok"]]
+        if attempts >= 2:
+            db.ex("UPDATE contents SET status='qc_failed', qc_json=?, qc_passed=0, qc_attempts=?, error=?, updated_at=? WHERE id=?",
+                  (db.jdumps(qres), attempts, "质检未通过：" + "、".join(bad), db.now(), cid))
+            return {"ok": False, "status": "qc_failed", "error": "质检未通过：" + "、".join(bad), "qc": qres}
+        attempts += 1
+        t = db.one("SELECT * FROM topics WHERE id=?", (cur["topic_id"],)) or {"title": cur["title"], "biz": cur["biz"], "angle": ""}
+        built = scripts.build(t, cfg, variant=attempts)
+        new_title = built["title"]
+        if any(x["key"] == "homogenize" for x in qres["checks"] if not x["ok"]):
+            suffix = scripts.SUFFIX[attempts % len(scripts.SUFFIX)] or "｜新版"
+            if not new_title.endswith(suffix):
+                new_title = new_title + suffix
+        db.ex("UPDATE contents SET title=?, cover_text=?, ai_notice=?, script=?, copy_json=?, qc_attempts=?, updated_at=? WHERE id=?",
+              (new_title, built["cover_text"], built["ai_notice"], built["script"], db.jdumps(built["copy"]), attempts, db.now(), cid))

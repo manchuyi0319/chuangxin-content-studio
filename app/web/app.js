@@ -13,20 +13,26 @@ const I = {
   doc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h6M10 16h6"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>',
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
-  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3H9.8l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4.4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>'
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3H9.8l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4.4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>',
+  db: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>'
 };
 
-const NAV_TITLES = { today: '今日发布', calendar: '内容日历', topics: '选题池', materials: '素材库', metrics: '数据复盘', settings: '设置' };
+const NAV_TITLES = { today: '今日发布', calendar: '内容日历', topics: '选题池', materials: '素材库', metrics: '数据复盘', datasource: '账号与数据源', settings: '设置' };
 const TYPE_NAMES = { clip: '真实素材切片', theme: '主题成片', card: '小红书图文卡' };
 const TYPE_SHORT = { clip: '切片', theme: '主题成片', card: '图文卡' };
 const TYPE_CHIP = { clip: 'chip-orange', theme: 'chip-blue', card: 'chip-purple' };
 
 const S = {
   boot: null, page: 'today',
-  today: null, calendar: null, topics: null, materials: null, metrics: null, settings: null,
+  today: null, calendar: null, topics: null, materials: null, metrics: null, settings: null, datasource: null,
   filter: 'all', activeTab: {}, qcOpen: {}, checks: {}, copied: {},
   pipeline: { running: false, steps: [], percent: 0, message: '' },
-  wasRunning: false, pipeHideTimer: null, booted: false
+  wasRunning: false, pipeHideTimer: null, booted: false,
+  maitianJobRunning: false, dsLastOut: null
 };
 
 /* ---------------- 基础设施 ---------------- */
@@ -115,10 +121,20 @@ async function init() {
     document.getElementById('brand-name').textContent = app.name || '创芯内容台';
     $('#side-ver').textContent = 'v' + (app.version || '0.2.0');
     const modes = S.boot.engine_modes || {};
-    const fallback = ['autoclip', 'mpt', 'maitian'].filter((k) => modes[k] && !modes[k].ready).length;
+    const fallback = ['autoclip', 'mpt'].filter((k) => modes[k] && !modes[k].ready).length;
+    const dsb = S.boot.data_source || {};
     const st = $('#side-status');
-    if (fallback === 0) { st.querySelector('.dot').className = 'dot'; setSideStatus('开源引擎全部就绪'); }
-    else { st.querySelector('.dot').className = 'dot warn'; setSideStatus(`引擎 ${3 - fallback}/3 就绪 · 兜底运行`); }
+    const dsBadge = $('#nav-ds-badge');
+    if (dsb.maitian_ready) {
+      st.querySelector('.dot').className = 'dot' + (fallback === 0 ? '' : ' warn');
+      setSideStatus(`麦田已接入 · 开源引擎 ${2 - fallback}/2 就绪`);
+      if (dsBadge) dsBadge.hidden = true;
+    } else {
+      st.querySelector('.dot').className = 'dot warn';
+      setSideStatus('数据源未接通 · 点此接入麦田');
+      if (dsBadge) dsBadge.hidden = false;
+    }
+    S.maitianJobRunning = !!(S.boot.maitian_job && S.boot.maitian_job.running);
     bindGlobal();
     const hp = (location.hash || '').replace(/^#\/?/, '');
     if (hp && NAV_TITLES[hp]) S.page = hp;
@@ -136,6 +152,15 @@ function bindGlobal() {
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => nav(b.dataset.page)));
   $('#btn-refresh').addEventListener('click', () => nav(S.page, true));
   $('#btn-run').addEventListener('click', runPipeline);
+  const sideBtn = $('#btn-side');
+  if (sideBtn) sideBtn.addEventListener('click', () => { document.querySelector('.sidebar').classList.toggle('collapsed'); });
+  const ss = $('#side-status');
+  if (ss) ss.addEventListener('click', () => nav('datasource'));
+  const plb = $('#pipe-log-btn');
+  if (plb) plb.addEventListener('click', openPipeLogs);
+  const dm = $('#drawer-mask');
+  if (dm) dm.addEventListener('click', (e) => { if (e.target.id === 'drawer-mask' || e.target.closest('[data-drawer-close]')) closeDrawer(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
   $('#btn-update').addEventListener('click', async () => {
     const res = await call('check_update', false);
     if (res.status === 'available') toast(`发现新版本 v${res.version}：${res.notes || '可在「设置 → 自动更新」查看'}`, 'ok', 4200);
@@ -165,6 +190,20 @@ function startPolling() {
     try { st = await call('pipeline_status'); } catch (e) { return; }
     S.pipeline = st.pipeline || S.pipeline;
     updatePipeBar(S.pipeline);
+    const job = st.maitian_job || {};
+    const wasJob = !!S.maitianJobRunning;
+    S.maitianJobRunning = !!job.running;
+    if (job.running) {
+      const el = $('#ds-job-msg');
+      if (el) el.textContent = job.message || '采集中…';
+      return;
+    }
+    if (wasJob) {
+      const res = job.result || {};
+      toast(res.ok ? '麦田只读采集完成，数据已同步到看板' : ('麦田采集结束：' + (job.error || '部分平台失败，详见数据源页')), res.ok ? 'ok' : 'warn', 4600);
+      if (S.page === 'datasource') { S.datasource = await call('data_sources_page'); renderDatasource(); }
+      else if (S.page === 'metrics') { S.metrics = await call('metrics_page'); renderKeepScroll(renderMetrics); }
+    }
   }, 1500);
 }
 
@@ -210,6 +249,7 @@ async function nav(page, silent) {
     else if (page === 'topics') { S.topics = await call('topics_page'); renderTopics(); }
     else if (page === 'materials') { S.materials = await call('materials_page'); renderMaterials(); }
     else if (page === 'metrics') { S.metrics = await call('metrics_page'); renderMetrics(); }
+    else if (page === 'datasource') { S.datasource = await call('data_sources_page'); renderDatasource(); }
     else if (page === 'settings') { S.settings = await call('settings_page'); renderSettings(); }
   } catch (e) {
     view.innerHTML = `<div class="empty"><div class="empty-icon">${I.shield}</div><h3>加载失败</h3><p>${esc(e && e.message || e)}</p></div>`;
@@ -248,6 +288,22 @@ function renderToday() {
         <div class="stat-mini"><div class="num">${cs.length ? `${qcPass}/${cs.length}` : '—'}</div><div class="lbl">质检通过</div></div>
       </div>
     </div>`;
+
+  const summ = t.summary || {};
+  const dueN = Number(summ.backfill_count || 0);
+  if (dueN > 0) {
+    const dueList = (summ.backfill_due || []).map((x) => `《${esc(String(x.title || '').slice(0, 14))}》`).join('、');
+    html += `<div class="notice-bar">${I.clock}<div><b>${dueN} 条已发布内容超过 24 小时还没有数据回流</b><span>${dueList}${dueN > 5 ? ' 等' : ''}，点右侧采集或导入。</span></div><span class="grow"></span><button class="btn btn-sm" data-goto-metrics>去数据复盘</button><button class="btn btn-sm btn-primary" data-goto-datasource>去采集数据</button></div>`;
+  }
+  if (cs.length) {
+    const sch = (S.boot && S.boot.config_public && S.boot.config_public.schedule) || {};
+    html += `<div class="today-tools">
+      <button class="btn btn-sm" data-export-day>${I.download}<span>导出今日全部</span></button>
+      <button class="btn btn-sm" data-pipe-logs>${I.doc}<span>流水线日志</span></button>
+      <span class="grow"></span>
+      <span class="mini-muted">每天 ${esc(sch.daily_time || '06:30')} 自动生成 · 成片均带配乐（可选旁白）</span>
+    </div>`;
+  }
 
   if (!cs.length) {
     html += `
@@ -343,6 +399,7 @@ function pubCard(c) {
         <button class="btn btn-sm" data-dl="cover" data-cid="${c.id}">${I.download}<span>导出封面</span></button>
         <button class="btn btn-sm" data-open-plat="${plat}" data-cid="${c.id}">${I.external}<span>打开${esc(meta.name)}发布页</span></button>
         <button class="btn btn-sm" data-open-pack="${c.id}">${I.doc}<span>打开发布包</span></button>
+        <button class="btn btn-ghost btn-sm" data-detail="${c.id}">${I.info}<span>详情</span></button>
         <span class="spacer"></span>
         ${isFail ? '' : `<button class="btn btn-danger btn-sm" data-skip="${c.id}">跳过这条</button>`}
       </div>`;
@@ -379,7 +436,7 @@ function pubCard(c) {
         <span class="spacer"></span>
         ${allChk ? '' : '<span class="form-hint publish-hint">勾完 3 项后可标记已发布</span>'}
         ${isFail
-          ? `<button class="btn btn-sm btn-soft" data-rerun>${I.refresh}<span>重跑流水线</span></button>`
+          ? `<button class="btn btn-sm btn-soft" data-retry="${c.id}">${I.refresh}<span>重试这条</span></button><button class="btn btn-ghost btn-sm" data-rerun>重跑流水线</button>`
           : `<button class="btn btn-sm btn-green pub-done-btn" data-publish="${c.id}" ${allChk ? '' : 'disabled'}>${I.check}<span>已发布 ✓</span></button>`}
       </div>`;
   }
@@ -495,6 +552,8 @@ function renderTopics() {
           <span class="chip chip-navy" style="height:20px">${esc(t.biz || '—')}</span>
           ${t.angle ? `<span>角度：${esc(t.angle)}</span>` : ''}
           <span>来源：${esc(t.source || '选题库')}</span>
+          ${t.preview ? `<span class="chip ${TYPE_CHIP[t.preview.type] || 'chip-gray'}" style="height:20px">${esc(t.preview.type_name)}</span>` : ''}
+          ${t.preview && t.preview.note ? `<span class="topic-preview">${esc(t.preview.note)}</span>` : ''}
           ${t.content_id ? `<span>→ 内容 c${String(t.content_id).padStart(4, '0')}</span>` : ''}
         </div>
       </div>
@@ -569,12 +628,21 @@ function renderMaterials() {
 function renderMetrics() {
   const m = S.metrics;
   const s = m.summary;
-  setSub('发布后次日 06:30 自动回流；也可手动导入 CSV 或调用麦田只读采集');
+  const src = m.sources || {};
+  const mt = m.maitian || {};
+  const mtRows = (src.maitian_account || 0) + (src.maitian_episode || 0);
+  setSub('麦田只读采集为主 · CSV 兜底；采集结果自动进入本页看板');
+  const dueN = Number(s.backfill_count || 0);
+  let dueHtml = '';
+  if (dueN > 0) {
+    const dueList = (s.backfill_due || []).map((x) => `《${esc(String(x.title || '').slice(0, 14))}》`).join('、');
+    dueHtml = `<div class="notice-bar">${I.clock}<div><b>${dueN} 条已发布内容超过 24 小时还没有数据回流</b><span>${dueList}${dueN > 5 ? ' 等' : ''}。</span></div><span class="grow"></span><button class="btn btn-sm btn-primary" data-goto-datasource>去采集数据</button></div>`;
+  }
   const kpis = [
     ['今日待发', s.today_ready, 'blue', '条'], ['今日已发', s.today_published, 'green', '条'],
     ['近 7 天已发', s.week_published, 'blue', '条'], ['总播放', s.plays, 'orange', ''],
     ['线索数', s.leads, 'green', '']
-  ].map(([l, n, cls, unit]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-num ${cls}">${Number(n || 0).toLocaleString()}${unit ? `<span style="font-size:13px;font-weight:500;color:var(--muted);margin-left:3px">${unit}</span>` : ''}</div><div class="kpi-sub">${s.has_data ? '数据来自本地 ops.sqlite' : (l === '总播放' || l === '线索数' ? '暂无数据，发布后导入' : '实时统计')}</div></div>`).join('');
+  ].map(([l, n, cls, unit]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-num ${cls}">${Number(n || 0).toLocaleString()}${unit ? `<span style="font-size:13px;font-weight:500;color:var(--muted);margin-left:3px">${unit}</span>` : ''}</div><div class="kpi-sub">${s.has_data ? '数据来自本地 ops.sqlite' : (l === '总播放' || l === '线索数' ? '暂无数据，发布后采集/导入' : '实时统计')}</div></div>`).join('');
 
   const rows = (m.rows || []).map((r) => `<tr>
     <td><div class="mat-name" style="max-width:420px">${esc(r.title || '—')}</div><div class="mat-file">c${String(r.id).padStart(4, '0')} · ${esc(TYPE_SHORT[r.type] || '内容')} · ${esc(r.biz || '')}</div></td>
@@ -591,11 +659,20 @@ function renderMetrics() {
     : `<div class="report-box"><div class="report-head"><span>周报</span></div><div class="report-placeholder">还没有周报。每周一 09:00 自动生成，也可以现在点「生成周报」。</div></div>`;
 
   $('#view').innerHTML = `
+    ${dueHtml}
     <div class="kpi-grid">${kpis}</div>
+    <div class="src-bar">
+      <span class="chip ${mtRows ? 'chip-green' : 'chip-gray'}">麦田采集 ${mtRows} 行</span>
+      <span class="chip ${src.csv ? 'chip-blue' : 'chip-gray'}">CSV 导入 ${src.csv || 0} 行</span>
+      <span class="mini-muted">${mt.last_collect ? '麦田最近采集：' + esc(String(mt.last_collect).slice(0, 16)) : (mt.ready ? '麦田已就绪，尚未采集' : '麦田未初始化')}${src.last_maitian ? ' · 入库：' + esc(String(src.last_maitian).slice(0, 16)) : ''}</span>
+      <span class="grow"></span>
+      <button class="link-btn" data-goto-datasource>账号与数据源 →</button>
+    </div>
     <div class="action-row">
       <button class="btn btn-sm btn-primary" data-import-csv>${I.up}<span>导入数据 CSV</span></button>
       <button class="btn btn-sm" data-template>${I.doc}<span>下载 CSV 模板</span></button>
-      <button class="btn btn-sm" data-maitian>${I.refresh}<span>从麦田采集（只读）</span></button>
+      <button class="btn btn-sm" data-maitian>${I.refresh}<span>从麦田同步（不联网）</span></button>
+      <button class="btn btn-sm" data-goto-datasource>${I.db}<span>采集与账号</span></button>
       <button class="btn btn-sm" data-weekly>${I.spark}<span>生成周报</span></button>
       <button class="btn btn-sm" data-open-exports>${I.folder}<span>打开导出目录</span></button>
       <span class="hint">CSV 列：content_id, day, platform, title, plays, likes, comments, saves, leads</span>
@@ -609,12 +686,247 @@ function renderMetrics() {
     ${report}`;
 }
 
+/* ================= 账号与数据源 ================= */
+function fmtTime(ts) { return ts ? String(ts).replace('T', ' ').slice(0, 16) : '—'; }
+
+function renderDatasource() {
+  const p = S.datasource;
+  if (!p) return;
+  const m = p.maitian || {};
+  const job = p.job || {};
+  const src = p.sources || {};
+  const imp = p.import || {};
+  const api = p.api || {};
+  const sched = p.schedule || {};
+  const mtRows = (src.maitian_account || 0) + (src.maitian_episode || 0);
+  setSub('麦田只读采集为主 · CSV 兜底 · 不发布、不模拟登录发布、不填表、不存平台密码');
+  const dsBadge = $('#nav-ds-badge');
+  if (dsBadge) dsBadge.hidden = !!m.ready;
+
+  const checks = [
+    ['麦田源码', !!m.cloned, m.cloned ? '已找到 engine/maitian' : '缺少 engine/maitian 源码'],
+    ['Node.js', !!m.node, m.node ? esc(m.node_version || m.node) : '未检测到 Node（需要 ≥ 22.5）'],
+    ['Chrome', !!m.chrome, m.chrome ? '已安装（专用浏览器用于只读采集）' : '未检测到 Chrome'],
+    ['配置文件', !!m.initialized, m.initialized ? 'config.json 已就绪（只读采集模式）' : '尚未初始化，点上方按钮生成'],
+    ['采集数据库', !!m.db_exists, m.db_exists ? esc(m.db_path || '') : '尚无数据，采集一次后生成']
+  ];
+  const stepHtml = checks.map(([name, ok, detail]) => `<div class="ds-check ${ok ? 'ok' : 'no'}"><span class="ds-dot"></span><div><b>${name}</b><span>${detail}</span></div></div>`).join('');
+
+  let jobHtml = '';
+  if (job.running) {
+    jobHtml = `<div class="notice-bar job"><span class="spinner sm"></span><div><b>麦田只读采集进行中</b><span id="ds-job-msg">${esc(job.message || '正在打开专用 Chrome 采集…')}</span></div></div>`;
+  } else if (job.finished_at && job.result) {
+    const r = job.result || {};
+    const stepRows = (r.steps || []).map((x) => `<div class="job-step ${x.ok ? 'ok' : 'no'}"><b>${x.ok ? '✓' : '✕'} ${esc(x.name)}</b><span>${esc(String(x.output || '').slice(-300))}</span></div>`).join('');
+    jobHtml = `<div class="notice-bar ${r.ok ? 'ok' : 'warn'}">${I.info}<div><b>${r.ok ? '最近一次采集完成' : '最近一次采集未完全成功'}</b><span>${esc(job.finished_at || '')}${r.error ? ' · ' + esc(String(r.error).slice(0, 200)) : ''}</span>${stepRows ? `<details class="job-detail"><summary>查看步骤输出</summary>${stepRows}</details>` : ''}</div></div>`;
+  }
+
+  const platRows = (m.platforms || []).map((pf) => {
+    const loginChip = pf.login === 'ok' ? '<span class="chip chip-green">已登录</span>' : (pf.login === 'out' ? '<span class="chip chip-red">登录过期</span>' : '<span class="chip chip-gray">未体检 / 未登录</span>');
+    const state = pf.account
+      ? (pf.synced_at ? `<span class="chip chip-green">已采集 ${pf.count} 条</span> <span class="mini-muted">${esc(fmtTime(pf.synced_at))}</span>` : '<span class="chip chip-orange">未采集</span>')
+      : '<span class="chip chip-gray">不在麦田账号采集范围</span> <span class="mini-muted">用 CSV 兜底</span>';
+    const err = pf.error ? `<div class="plat-err">${esc(pf.error)}</div>` : '';
+    return `<div class="plat-row">
+      <div class="plat-name"><b>${esc(pf.name)}</b><span class="mini-muted">${pf.account ? '账号作品只读采集' : '登录态体检'}</span></div>
+      <div class="plat-login">${loginChip}${pf.login_day ? ` <span class="mini-muted">${esc(pf.login_day)}</span>` : ''}</div>
+      <div class="plat-state">${state}${err}</div>
+      <div class="plat-act">${pf.login_supported ? `<button class="btn btn-xs" data-mt-login="${pf.key}">${I.link}<span>打开登录页</span></button>` : ''}</div>
+    </div>`;
+  }).join('');
+
+  const apiLights = [
+    ['大模型文案', api.llm && api.llm.enabled, api.llm && api.llm.model],
+    ['AI 配图', api.image && api.image.enabled, api.image && api.image.model],
+    ['AI 视频', api.video && api.video.enabled, api.video && api.video.model],
+    ['旁白配音', api.tts && api.tts.enabled, api.tts && (api.tts.model || '')]
+  ].map(([name, on, model]) => `<div class="api-light ${on ? 'on' : ''}"><span class="ds-dot"></span><div><b>${name}</b><span>${on ? '已启用 · ' + esc(model || '') : '未启用（本地兜底）'}</span></div><button class="link-btn" data-goto-settings>去设置</button></div>`).join('');
+
+  const backfillHtml = p.backfill_count > 0
+    ? `<div class="notice-bar">${I.clock}<div><b>${p.backfill_count} 条已发布内容超过 24 小时暂无回流数据</b><span>${(p.backfill || []).map((x) => `《${esc(String(x.title || '').slice(0, 14))}》`).join('、')}</span></div></div>` : '';
+
+  $('#view').innerHTML = `
+    ${backfillHtml}
+    ${jobHtml}
+    <div class="ds-top">
+      <div class="ds-hero card">
+        <div class="ds-hero-head">
+          <div class="ds-hero-title"><span class="chip ${m.ready ? 'chip-green' : 'chip-orange'}">${m.ready ? '麦田已接入' : '麦田未就绪'}</span><b>只读采集：抖音 / 小红书 / B站 的账号作品与已发作品</b></div>
+          <div class="ds-hero-actions">
+            <button class="btn btn-sm ${m.initialized ? '' : 'btn-primary'}" data-mt-init>${I.gear}<span>${m.initialized ? '重写麦田配置' : '初始化麦田配置'}</span></button>
+            <button class="btn btn-sm" data-mt-login>${I.link}<span>打开登录页</span></button>
+            <button class="btn btn-sm" data-mt-doctor>${I.shield}<span>体检登录态</span></button>
+            <button class="btn btn-sm btn-primary" data-mt-collect ${job.running ? 'disabled' : ''}>${I.refresh}<span>${job.running ? '采集进行中…' : '立即采集（只读）'}</span></button>
+            <button class="btn btn-sm" data-mt-import>${I.download}<span>同步到看板</span></button>
+          </div>
+        </div>
+        <div class="ds-checks">${stepHtml}</div>
+        <div class="form-hint">麦田目录：<code>${esc(m.dir || '')}</code>　·　调度：${sched.metrics_auto ? `每天 ${esc(sched.metrics_time || '07:00')} 自动采集并入库` : '已关闭定时采集'}　·　最近采集：${esc(fmtTime(m.last_collect))}</div>
+      </div>
+      <div class="ds-kpis">
+        <div class="ds-kpi card"><div class="kpi-label">已采集账号作品</div><div class="kpi-num blue">${Number(m.counts ? m.counts.account_videos : 0).toLocaleString()}</div><div class="kpi-sub">麦田 hub.db</div></div>
+        <div class="ds-kpi card"><div class="kpi-label">已入看板（麦田来源）</div><div class="kpi-num green">${Number(mtRows).toLocaleString()}</div><div class="kpi-sub">匹配内容 ${Number(imp.matched || 0)} 条</div></div>
+        <div class="ds-kpi card"><div class="kpi-label">CSV 导入</div><div class="kpi-num orange">${Number(src.csv || 0).toLocaleString()}</div><div class="kpi-sub">兜底通道</div></div>
+      </div>
+    </div>
+
+    <div class="ds-grid">
+      <section class="set-card">
+        <div class="set-head">${I.db}<span>平台账号状态</span><span class="set-tag">只读 · 不发布</span></div>
+        <div class="set-body">
+          <div class="plat-list">${platRows}</div>
+          <div class="form-hint">首次流程：①「初始化麦田配置」→ ②「打开登录页」，在自动打开的专用 Chrome 里从应用商店添加 <b>麦田发布助手</b>（只用于读取页面数据），再扫码登录 抖音 / 小红书 / B站，完成后关闭该浏览器 → ③「体检登录态」→ ④「立即采集（只读）」。之后每天到点自动采集；CSV 导入始终可用。</div>
+        </div>
+      </section>
+
+      <section class="set-card">
+        <div class="set-head">${I.spark}<span>AI 能力与数据通道</span><span class="set-tag">可选，不配也有兜底</span></div>
+        <div class="set-body">
+          <div class="api-lights">${apiLights}</div>
+          <div class="action-row" style="margin:4px 0 0">
+            <button class="btn btn-sm" data-import-csv>${I.up}<span>导入 CSV</span></button>
+            <button class="btn btn-sm" data-template>${I.doc}<span>下载模板</span></button>
+            <button class="btn btn-sm" data-mt-dir="dir">${I.folder}<span>麦田目录</span></button>
+            <button class="btn btn-sm" data-mt-dir="profile">${I.folder}<span>专用 Chrome 目录</span></button>
+          </div>
+          <div class="form-hint">红线：麦田只读取你已登录账号后台的作品播放 / 互动数据，不点击发布、不代填表、不保存平台密码；采集结果先落在麦田本机库，再同步进本应用看板。</div>
+          ${S.dsLastOut ? `<div class="out-box"><div class="out-head"><b>${esc(S.dsLastOut.title || '最近操作输出')}</b><button class="link-btn" data-clear-ds-out>清除</button></div><pre>${esc(S.dsLastOut.text || '')}</pre></div>` : ''}
+        </div>
+      </section>
+    </div>`;
+}
+
+/* ================= 抽屉（详情 / 日志） ================= */
+function openDrawer(title, html) {
+  const mask = $('#drawer-mask');
+  const dr = $('#drawer');
+  if (!mask || !dr) return;
+  dr.innerHTML = `<div class="drawer-head"><h3>${esc(title)}</h3><button class="btn btn-ghost btn-icon" data-drawer-close title="关闭">${I.close}</button></div><div class="drawer-body">${html}</div>`;
+  mask.hidden = false;
+  requestAnimationFrame(() => mask.classList.add('open'));
+}
+function closeDrawer() {
+  const mask = $('#drawer-mask');
+  if (!mask || mask.hidden) return;
+  mask.classList.remove('open');
+  setTimeout(() => { if (!mask.classList.contains('open')) mask.hidden = true; }, 180);
+}
+async function openContentDetail(cid) {
+  const r = await call('content_detail', Number(cid));
+  if (!r.ok) { toast(r.error || '加载详情失败', 'err'); return; }
+  const c = r.content;
+  const qc = c.qc || { checks: [] };
+  const checks = (qc.checks || []).map((x) => `<div class="q ${x.ok ? 'ok' : 'no'}"><b>${x.ok ? '✓' : '✕'} ${esc(x.name)}</b><span class="m">${esc(x.detail)}</span></div>`).join('');
+  const timeline = (r.timeline || []).map((t) => `<div class="tl-row"><span class="tl-range">${esc(t.range)}</span><span class="tl-label">${esc(t.label)}</span><span class="tl-text">${esc(t.text)}</span></div>`).join('');
+  const mats = (r.materials || []).map((m) => `<div class="tl-row"><span class="tl-range">#${m.id}</span><span class="tl-text">${esc(m.title)}</span><span class="mini-muted">${esc(m.kind)} · 授权 ${m.authorized ? '✓' : '✗'} · 脱敏 ${m.desensitized ? '✓' : '✗'}</span></div>`).join('');
+  const files = (r.files || []).map((f) => `<span class="chip chip-gray">${esc(f.label)} · ${esc(f.name)} · ${f.kb}KB</span>`).join(' ');
+  let preview = '';
+  if (c.type === 'card' && c.cover_url) preview = `<img class="detail-cover" src="${esc(c.cover_url)}" alt="">`;
+  else if (c.video_url) preview = `<video class="detail-video" src="${esc(c.video_url)}" poster="${esc(c.cover_url || '')}" controls preload="metadata"></video>`;
+  const copy = c.copy || {};
+  const copies = Object.keys(copy).map((pf) => `<div class="detail-copy"><div class="dc-head">${esc(platName(pf))}</div><div class="dc-title">${esc((copy[pf] || {}).title || '')}</div><div class="dc-body">${esc((copy[pf] || {}).body || '')}</div></div>`).join('');
+  const html = `
+    <div class="detail-top">${preview}<div class="detail-meta">
+      <div class="detail-chips">${statusChip(c.status)}<span class="chip ${TYPE_CHIP[c.type] || 'chip-blue'}">${esc(c.type_name || '')}</span><span class="chip chip-navy">${esc(c.biz || '')}</span><span class="chip ${c.qc_passed ? 'chip-green' : 'chip-red'}">质检 ${esc(qc.score || (c.qc_passed ? '7/7' : '—'))}</span>${c.duration ? `<span class="chip chip-gray">${fmtDur(c.duration)}</span>` : ''}${c.size_kb ? `<span class="chip chip-gray">${fmtKB(c.size_kb)}</span>` : ''}</div>
+      <h3 class="detail-title">${esc(c.title || '')}</h3>
+      <div class="mini-muted">${esc(c.day)} · c${String(c.id).padStart(4, '0')}${c.published_at ? ' · 发布 ' + esc(String(c.published_at).slice(0, 16)) : ''}</div>
+      ${c.source_note ? `<div class="detail-note">${esc(c.source_note)}</div>` : ''}
+    </div></div>
+    <div class="detail-sec"><h4>镜头时间线</h4>${timeline || '<div class="mini-muted">暂无脚本时间线</div>'}</div>
+    <div class="detail-sec"><h4>质检明细（硬闸门）</h4><div class="qc-pop in-drawer">${checks || '<div class="mini-muted">暂无质检记录</div>'}</div></div>
+    ${mats ? `<div class="detail-sec"><h4>引用素材</h4>${mats}</div>` : ''}
+    <div class="detail-sec"><h4>产出文件</h4><div class="file-chips">${files || '<span class="mini-muted">无</span>'}</div></div>
+    <div class="detail-sec"><h4>三平台文案快照</h4>${copies}</div>`;
+  openDrawer('内容详情 · c' + String(cid).padStart(4, '0'), html);
+}
+async function openPipeLogs() {
+  const r = await call('pipeline_logs');
+  const cur = r.current || {};
+  const steps = (cur.steps || []).map((s) => `<div class="job-step ${s.status === 'done' ? 'ok' : (s.status === 'failed' ? 'no' : '')}"><b>${esc(s.name)}</b><span>${esc(s.status)} ${esc(s.detail || '')}</span></div>`).join('');
+  const curLog = (cur.log || []).slice(-40).map((l) => `<div class="log-line">${esc(l)}</div>`).join('');
+  const runs = (r.runs || []).map((x) => {
+    const sm = x.summary && typeof x.summary === 'object' ? `新建 ${x.summary.created || 0} / 就绪 ${x.summary.ready || 0} / 失败 ${x.summary.failed || 0}` : String(x.summary || '').slice(0, 90);
+    const cls = x.status === 'ok' ? 'chip-green' : (x.status === 'partial' ? 'chip-orange' : (x.status === 'running' ? 'chip-blue' : 'chip-red'));
+    return `<div class="run-row"><span class="chip ${cls}">${esc(x.status)}</span><b>${esc(String(x.started_at || '').slice(5, 16))}</b><span>${x.seconds != null ? x.seconds + 's' : '—'}</span><span class="mini-muted">${esc(sm)}</span></div>`;
+  }).join('');
+  const html = `
+    <div class="detail-sec"><h4>当前 / 最近一次流水线</h4>
+      <div class="mini-muted">${cur.running ? '运行中…' : (cur.finished_at ? '结束 ' + esc(cur.finished_at) : '尚未运行')}${cur.message ? ' · ' + esc(cur.message) : ''}</div>
+      <div class="job-steps">${steps}</div>
+      ${curLog ? `<pre class="log-pre">${curLog}</pre>` : ''}
+    </div>
+    <div class="detail-sec"><h4>历史运行（最近 20 次）</h4><div class="run-list">${runs || '<div class="mini-muted">暂无记录</div>'}</div></div>`;
+  openDrawer('流水线日志', html);
+}
+
+/* ================= 设置 · 视觉生成预设 ================= */
+const IMAGE_PROVIDERS = [
+  ['openai', 'OpenAI 兼容（OpenAI / 聚合网关 / 硅基流动等）'],
+  ['ark', '火山方舟 · 即梦 Seedream'],
+  ['custom', '自定义（完全自定义路径与解析）']
+];
+const VIDEO_PROVIDERS = [
+  ['ark', '火山方舟 · 即梦 Seedance'],
+  ['kling', '可灵 Kling（AK/SK 或 API Key）'],
+  ['minimax', '海螺 MiniMax Hailuo'],
+  ['openai', 'OpenAI 视频（Sora / 兼容网关）'],
+  ['custom', '自定义异步任务（JSON 模板，任意厂商）']
+];
+const VIS_PRESETS = {
+  im: {
+    openai: { base_url: 'https://api.openai.com/v1', model: 'gpt-image-1', path: '/images/generations' },
+    ark: { base_url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedream-3-0-t2i-250415', path: '/images/generations' },
+    custom: { base_url: '', model: '', path: '' }
+  },
+  vd: {
+    ark: { base_url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedance-1-0-pro-250528' },
+    kling: { base_url: 'https://api-beijing.klingai.com', model: 'kling-v1' },
+    minimax: { base_url: 'https://api.minimax.chat', model: 'MiniMax-Hailuo-02' },
+    openai: { base_url: 'https://api.openai.com/v1', model: 'sora-2' },
+    custom: { base_url: '', model: '' }
+  }
+};
+function provOptions(list, cur) {
+  return list.map(([k, n]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(n)}</option>`).join('');
+}
+function syncVisFields() {
+  const vsel = document.getElementById('vd-provider');
+  const prov = vsel ? vsel.value : '';
+  $$('.vd-only').forEach((el) => { el.hidden = !(el.classList.contains('vd-' + prov)); });
+  const tpl = document.getElementById('vd-tpl-wrap');
+  if (tpl) tpl.hidden = prov !== 'custom';
+}
+function applyVisPreset(kind) {
+  const sel = document.getElementById(kind + '-provider');
+  if (!sel) return;
+  const p = (VIS_PRESETS[kind] || {})[sel.value] || {};
+  const set = (id, val) => { const el = document.getElementById(id); if (el && !el.value.trim()) el.value = val || ''; };
+  const force = kind === 'vd' ? ['vd-endpoint', 'vd-poll'] : [];
+  force.forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+  if (kind === 'im') {
+    // 服务商切换直接套用推荐地址与模型（可再手改）
+    const b = document.getElementById('im-base'), m = document.getElementById('im-model'), pt = document.getElementById('im-path');
+    if (b) b.value = p.base_url || '';
+    if (m) m.value = p.model || '';
+    if (pt) pt.value = p.path || '';
+  } else {
+    const b = document.getElementById('vd-base'), m = document.getElementById('vd-model');
+    if (b) b.value = p.base_url || '';
+    if (m) m.value = p.model || '';
+    if (sel.value !== 'kling') { const ak = document.getElementById('vd-ak'), sk = document.getElementById('vd-sk'); if (ak) ak.value = ''; if (sk) sk.value = ''; }
+  }
+  syncVisFields();
+}
+
 /* ================= 设置 ================= */
 function renderSettings() {
   const st = S.settings;
   const cfg = st.config;
   const sys = st.system;
   const up = st.update || {};
+  const im = (cfg.visual && cfg.visual.image) || {};
+  const vd = (cfg.visual && cfg.visual.video) || {};
+  const tts = cfg.tts || {};
   setSub(`所有配置只存在本机 workspace/config.json · 不联网校验、不注册账号`);
   const engRows = (st.engines || []).map((e) => {
     const cls = e.ready ? 'ready' : (e.mode === '兜底' ? 'fallback' : '');
@@ -677,14 +989,60 @@ function renderSettings() {
       </section>
 
       <section class="set-card">
-        <div class="set-head">${I.spark}<span>AI 视觉生成（可选）</span><span class="set-tag">不填用本地模板</span></div>
+        <div class="set-head">${I.spark}<span>AI 配图 · 图像生成（可选）</span><span class="set-tag">不填走本地模板</span></div>
         <div class="set-body">
-          <div class="form-row"><span class="form-label">启用 AI 配图</span><label class="switch"><input type="checkbox" id="set-vis-enabled" ${cfg.visual && cfg.visual.enabled ? 'checked' : ''}><span class="track"></span><span class="sw-label">每期封面由图像模型生成底图，再叠加品牌版式与 AI 标识</span></label></div>
-          <div class="form-row"><span class="form-label">API Base</span><input class="input mono" id="set-vis-base" value="${esc((cfg.visual && cfg.visual.base_url) || '')}" placeholder="https://api.openai.com/v1（兼容 /images/generations）"></div>
-          <div class="form-row"><span class="form-label">模型</span><input class="input" id="set-vis-model" value="${esc((cfg.visual && cfg.visual.model) || '')}" placeholder="gpt-image-1 / doubao-seedream / wanx…"></div>
-          <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="set-vis-key" type="password" value="${esc((cfg.visual && cfg.visual.api_key) || '')}" placeholder="sk-…（只存本机）" autocomplete="off"></div>
-          <div class="form-row"><span class="form-label">出图尺寸</span><input class="input small" id="set-vis-size" value="${esc((cfg.visual && cfg.visual.size) || '1024x1536')}" placeholder="1024x1536"></div>
-          <div class="form-hint">不配置或调用失败时自动回退到本地模板（4 套配色 × 4 种排版轮换）。开启后每期多一次生图调用，按所选服务商计费；画面不出现文字，标题、logo、AI 标识仍由本地叠加。</div>
+          <div class="form-row"><span class="form-label">启用 AI 配图</span><label class="switch"><input type="checkbox" id="im-enabled" ${im.enabled ? 'checked' : ''}><span class="track"></span><span class="sw-label">每期封面先由图像模型生成底图，再叠加品牌版式与 AI 标识</span></label></div>
+          <div class="form-row"><span class="form-label">服务商</span><select class="input" id="im-provider" data-vis-prov="im">${provOptions(IMAGE_PROVIDERS, im.provider || 'openai')}</select></div>
+          <div class="form-row"><span class="form-label">API Base</span><input class="input mono" id="im-base" value="${esc(im.base_url || '')}" placeholder="https://api.openai.com/v1"></div>
+          <div class="form-row"><span class="form-label">模型</span><input class="input" id="im-model" value="${esc(im.model || '')}" placeholder="gpt-image-1 / doubao-seedream…"></div>
+          <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="im-key" type="password" value="${esc(im.api_key || '')}" placeholder="sk-…（只存本机）" autocomplete="off"></div>
+          <div class="form-row"><span class="form-label">出图尺寸</span><input class="input small" id="im-size" value="${esc(im.size || '1024x1536')}" placeholder="1024x1536"></div>
+          <details class="adv"><summary>高级：自定义路径 / 额外字段 / 返回解析</summary>
+            <div class="form-row"><span class="form-label">接口路径</span><input class="input mono" id="im-path" value="${esc(im.path || '/images/generations')}" placeholder="/images/generations"></div>
+            <div class="form-row"><span class="form-label">额外请求字段</span><input class="input mono" id="im-extra" value="${esc(im.extra_json || '')}" placeholder='{"quality":"high"}'></div>
+            <div class="form-row"><span class="form-label">返回字段路径</span><input class="input mono" id="im-resp" value="${esc(im.response_path || '')}" placeholder="留空自动识别 b64_json / url"></div>
+          </details>
+          <div class="form-hint">不配置或调用失败时自动回退本地模板（4 套配色 × 4 种排版轮换）。切换服务商会套用推荐地址与模型；画面不出现文字，标题、logo、AI 标识仍由本地叠加。</div>
+        </div>
+      </section>
+
+      <section class="set-card">
+        <div class="set-head">${I.spark}<span>AI 视频 · 动态生成（可选）</span><span class="set-tag">主题成片 AI 开场</span></div>
+        <div class="set-body">
+          <div class="form-row"><span class="form-label">启用 AI 视频</span><label class="switch"><input type="checkbox" id="vd-enabled" ${vd.enabled ? 'checked' : ''}><span class="track"></span><span class="sw-label">主题成片先调用视频接口生成开场片段，再拼要点页；失败自动回退模板</span></label></div>
+          <div class="form-row"><span class="form-label">服务商 / 协议</span><select class="input" id="vd-provider" data-vis-prov="vd">${provOptions(VIDEO_PROVIDERS, vd.provider || 'custom')}</select></div>
+          <div class="form-row"><span class="form-label">API Base</span><input class="input mono" id="vd-base" value="${esc(vd.base_url || '')}" placeholder="https://ark.cn-beijing.volces.com/api/v3"></div>
+          <div class="form-row"><span class="form-label">模型</span><input class="input" id="vd-model" value="${esc(vd.model || '')}" placeholder="doubao-seedance / kling-v1 / sora-2…"></div>
+          <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="vd-key" type="password" value="${esc(vd.api_key || '')}" placeholder="sk-…（只存本机；可灵也可只填下方 AK/SK）" autocomplete="off"></div>
+          <div class="form-row vd-only vd-kling"><span class="form-label">Access Key（可灵 AK）</span><input class="input mono" id="vd-ak" value="${esc(vd.access_key || '')}" placeholder="可灵开放平台 Access Key" autocomplete="off"></div>
+          <div class="form-row vd-only vd-kling"><span class="form-label">Secret Key（可灵 SK）</span><input class="input mono" id="vd-sk" type="password" value="${esc(vd.secret_key || '')}" placeholder="可灵开放平台 Secret Key" autocomplete="off"></div>
+          <div class="form-row vd-only vd-minimax"><span class="form-label">GroupId（海螺）</span><input class="input mono" id="vd-group" value="${esc(vd.group_id || '')}" placeholder="MiniMax 控制台的 GroupId"></div>
+          <div class="form-row"><span class="form-label">时长 / 比例</span><span class="inline-pair"><input class="input small" type="number" min="3" max="10" id="vd-duration" value="${Number(vd.duration || 5)}"><span class="mini-muted">秒</span><input class="input small" id="vd-ratio" value="${esc(vd.ratio || '9:16')}" placeholder="9:16"></span></div>
+          <details class="adv" ${vd.provider === 'custom' ? 'open' : ''}><summary>高级：自定义异步任务模板 / 解析路径（任意厂商都能接）</summary>
+            <div class="form-row"><span class="form-label">提交地址</span><input class="input mono" id="vd-endpoint" value="${esc(vd.endpoint || '')}" placeholder="POST 完整 URL（自定义协议必填）"></div>
+            <div class="form-row"><span class="form-label">查询地址模板</span><input class="input mono" id="vd-poll" value="${esc(vd.poll_endpoint || '')}" placeholder="GET 完整 URL，用 {task_id} 占位"></div>
+            <div class="form-row" id="vd-tpl-wrap"><span class="form-label">请求 JSON 模板</span><input class="input mono" id="vd-tpl" value="${esc(vd.request_template || '')}" placeholder='{"model":"{model}","prompt":"{prompt}","duration":{duration}}'></div>
+            <div class="form-row"><span class="form-label">任务 id 路径</span><input class="input mono" id="vd-tidpath" value="${esc(vd.task_id_path || 'id')}" placeholder="id / data.task_id"></div>
+            <div class="form-row"><span class="form-label">状态字段路径</span><input class="input mono" id="vd-statuspath" value="${esc(vd.status_path || 'status')}" placeholder="status / data.task_status"></div>
+            <div class="form-row"><span class="form-label">成功状态值</span><input class="input mono" id="vd-success" value="${esc(vd.success_values || 'succeeded,success,completed,done')}"></div>
+            <div class="form-row"><span class="form-label">视频地址路径</span><input class="input mono" id="vd-urlpath" value="${esc(vd.video_url_path || 'video_url')}" placeholder="video_url / content.video_url / :content"></div>
+            <div class="form-row"><span class="form-label">额外请求头</span><input class="input mono" id="vd-headers" value="${esc(vd.headers_json || '')}" placeholder='{"X-Api-Version":"1"}'></div>
+            <div class="form-row"><span class="form-label">额外请求字段</span><input class="input mono" id="vd-extra" value="${esc(vd.extra_json || '')}" placeholder='{"resolution":"720p"}'></div>
+            <div class="form-row"><span class="form-label">总超时</span><input class="input small" type="number" min="60" max="3600" id="vd-timeout" value="${Number(vd.timeout || 600)}"><span class="mini-muted">秒</span></div>
+          </details>
+          <div class="form-hint">预设已适配：火山方舟 Seedance/即梦、可灵、海螺、OpenAI Sora 兼容网关，以及模板化的任意异步任务。未配置/失败自动回退模板（成片仍有配乐与旁白）。AI 视频生成按秒计费，建议先用 5 秒试一条。</div>
+        </div>
+      </section>
+
+      <section class="set-card">
+        <div class="set-head">${I.spark}<span>旁白配音 TTS（可选）</span><span class="set-tag">不填仅配乐</span></div>
+        <div class="set-body">
+          <div class="form-row"><span class="form-label">启用旁白</span><label class="switch"><input type="checkbox" id="tts-enabled" ${tts.enabled ? 'checked' : ''}><span class="track"></span><span class="sw-label">把镜头脚本转成旁白并与配乐混合；时长不够会自动拉长页面停留</span></label></div>
+          <div class="form-row"><span class="form-label">API Base</span><input class="input mono" id="tts-base" value="${esc(tts.base_url || 'https://api.openai.com/v1')}" placeholder="https://api.openai.com/v1（兼容 /audio/speech）"></div>
+          <div class="form-row"><span class="form-label">模型 / 音色</span><span class="inline-pair"><input class="input" id="tts-model" value="${esc(tts.model || 'tts-1')}" placeholder="tts-1"><input class="input small" id="tts-voice" value="${esc(tts.voice || 'alloy')}" placeholder="alloy"></span></div>
+          <div class="form-row"><span class="form-label">API Key</span><input class="input mono" id="tts-key" type="password" value="${esc(tts.api_key || '')}" placeholder="sk-…（只存本机）" autocomplete="off"></div>
+          <div class="form-row"><span class="form-label">语速</span><input class="input small" type="number" step="0.1" min="0.5" max="2" id="tts-speed" value="${Number(tts.speed || 1)}"></div>
+          <div class="form-hint">质检已硬校验音轨：所有成片必须有声音。主题成片 = 本地合成配乐（+启用后的旁白）；素材切片原片无音轨时自动补配乐。</div>
         </div>
       </section>
 
@@ -727,15 +1085,20 @@ function renderSettings() {
         <div class="set-head">${I.shield}<span>口径与红线</span><span class="set-tag">写死在闸门里，不可关闭</span></div>
         <div class="set-body">
           <div class="redline-chips">${chips}</div>
-          <div class="form-hint">质检 7 项硬拦截：AI 标识 · 价格口径 · 禁用词/承诺 · 事实查库 · 素材授权与脱敏 · 近 30 天同质化 · 平台规格。未通过不会出现在「今日发布」，也没有跳过开关。</div>
+          <div class="form-hint">质检 7 项硬拦截：AI 标识 · 价格口径 · 禁用词/承诺 · 事实查库 · 素材授权与脱敏 · 近 30 天同质化 · 平台规格（含音轨校验）。未通过不会出现在「今日发布」，也没有跳过开关。</div>
         </div>
       </section>
     </div>`;
+  syncVisFields();
 }
 
 /* ================= 事件 ---------------- */
 async function onViewChange(ev) {
   const el = ev.target;
+  if (el.matches('[data-vis-prov]')) {
+    applyVisPreset(el.dataset.visProv);
+    return;
+  }
   if (el.matches('[data-chk]')) {
     const cid = Number(el.dataset.cid);
     const chk = checksOf(cid);
@@ -748,6 +1111,75 @@ async function onViewChange(ev) {
 async function onViewClick(ev) {
   const t = ev.target.closest('button, [data-adopt], [data-drop], [data-goto-today], [data-publish], [data-skip], [data-restore], [data-rerun]');
   if (!t) return;
+
+  // 通用跳转 / 抽屉 / 批量
+  if (t.hasAttribute('data-goto-datasource')) { nav('datasource'); return; }
+  if (t.hasAttribute('data-goto-metrics')) { nav('metrics'); return; }
+  if (t.hasAttribute('data-goto-settings')) { nav('settings'); return; }
+  if (t.hasAttribute('data-clear-ds-out')) { S.dsLastOut = null; renderDatasource(); return; }
+  if (t.dataset.detail) { openContentDetail(t.dataset.detail); return; }
+  if (t.hasAttribute('data-pipe-logs')) { openPipeLogs(); return; }
+  if (t.hasAttribute('data-export-day')) {
+    const res = await call('export_day', S.today ? S.today.day : '');
+    if (!res.ok) { toast(res.error || '导出失败', 'err'); return; }
+    toast(`已导出 ${res.count} 条到 workspace\\exports\\${res.name}（已打开文件夹）`, 'ok', 4200);
+    return;
+  }
+  if (t.dataset.retry) {
+    const cid = Number(t.dataset.retry);
+    toast('正在重试这一条：重新渲染 + 质检…', 'ok');
+    const res = await call('retry_content', cid);
+    if (!res.ok) toast(res.error || '重试失败', 'err', 4600);
+    else toast(`重试成功：质检 ${res.score}`, 'ok');
+    S.today = await call('today'); renderKeepScroll(renderToday);
+    return;
+  }
+
+  // 麦田数据源动作
+  if (t.hasAttribute('data-mt-init')) {
+    const force = t.textContent.includes('重写');
+    if (force && !window.confirm('会覆盖现有麦田 config.json（旧文件备份为 .bak），继续？')) return;
+    const res = await call('maitian_init', force);
+    if (res.page) S.datasource = res.page;
+    if (res.ok) { toast(res.message || '麦田配置已就绪', 'ok', 4200); if (S.page === 'datasource') renderDatasource(); }
+    else toast(res.error || '初始化失败', 'err', 4600);
+    return;
+  }
+  if (t.hasAttribute('data-mt-login')) {
+    const res = await call('maitian_login', t.dataset.mtLogin || '');
+    if (res.page) S.datasource = res.page;
+    if (res.ok) {
+      toast(res.message || '已打开专用 Chrome 登录页', 'ok', 4800);
+      if (S.page === 'datasource') renderDatasource();
+    } else toast(res.error || '打开登录页失败', 'warn', 5200);
+    return;
+  }
+  if (t.hasAttribute('data-mt-doctor')) {
+    toast('正在体检登录态（可能需要十几秒）…', 'ok');
+    const res = await call('maitian_doctor', '');
+    if (res.page) S.datasource = res.page;
+    S.dsLastOut = { title: '体检输出', text: (res.output || res.error || '') || '（无输出）' };
+    if (S.page === 'datasource') renderDatasource();
+    toast(res.ok ? '体检完成，登录态已刷新' : '体检提示：' + String(res.error || '').replace(/\s+/g, ' ').slice(0, 90), res.ok ? 'ok' : 'warn', 4800);
+    return;
+  }
+  if (t.hasAttribute('data-mt-collect')) {
+    const res = await call('maitian_collect');
+    if (!res.ok) { toast(res.error || '无法启动采集', 'warn'); return; }
+    S.maitianJobRunning = true;
+    toast('已开始只读采集：会打开专用 Chrome 读取各平台后台数据', 'ok', 4200);
+    S.datasource = await call('data_sources_page');
+    if (S.page === 'datasource') renderDatasource();
+    return;
+  }
+  if (t.hasAttribute('data-mt-import')) {
+    const res = await call('maitian_import');
+    if (res.page) { S.datasource = res.page; S.metrics = res.metrics; }
+    if (res.ok) { toast(res.note || '已同步麦田数据到看板', 'ok', 4400); if (S.page === 'datasource') renderDatasource(); }
+    else toast(res.error || '尚未采集到麦田数据', 'warn', 4400);
+    return;
+  }
+  if (t.dataset.mtDir) { const r = await call('maitian_open_dir', t.dataset.mtDir); if (!r.ok) toast(r.error || '目录不存在', 'err'); return; }
 
   // 发布台
   if (t.dataset.tab) { S.activeTab[Number(t.dataset.cid)] = t.dataset.tab; renderKeepScroll(renderToday); return; }
@@ -838,7 +1270,9 @@ async function onViewClick(ev) {
     const res = await call('import_metrics');
     if (res.canceled) return;
     if (!res.ok) { toast(res.error || '导入失败', 'err'); return; }
-    S.metrics = res.page; renderKeepScroll(renderMetrics);
+    S.metrics = res.page;
+    if (S.page === 'datasource') { S.datasource = await call('data_sources_page'); renderDatasource(); }
+    else renderKeepScroll(renderMetrics);
     toast(`已导入 ${res.imported} 行数据（${res.file || ''}），跳过空行 ${res.skipped || 0}`, 'ok');
     return;
   }
@@ -846,8 +1280,8 @@ async function onViewClick(ev) {
   if (t.hasAttribute('data-maitian')) {
     const res = await call('collect_maitian');
     if (res.page) S.metrics = res.page;
-    if (res.ok) { toast(res.note || '麦田采集完成', 'ok', 4200); if (S.page === 'metrics') renderKeepScroll(renderMetrics); }
-    else toast(res.error || '麦田未就绪（需先在 engine/maitian 初始化 config.json）', 'warn', 4600);
+    if (res.ok) { toast(res.note || '已从麦田同步数据到看板', 'ok', 4400); if (S.page === 'metrics') renderKeepScroll(renderMetrics); }
+    else toast(res.error || '还没有麦田采集数据：先到「账号与数据源」采集一次', 'warn', 4600);
     return;
   }
   if (t.hasAttribute('data-weekly')) {
@@ -898,11 +1332,24 @@ async function saveSettings() {
       api_key: val('set-llm-key')
     },
     visual: {
-      enabled: chk('set-vis-enabled'),
-      base_url: val('set-vis-base'),
-      model: val('set-vis-model'),
-      api_key: val('set-vis-key'),
-      size: val('set-vis-size') || '1024x1536'
+      image: {
+        enabled: chk('im-enabled'), provider: val('im-provider') || 'openai', base_url: val('im-base'), model: val('im-model'),
+        api_key: val('im-key'), size: val('im-size') || '1024x1536', path: val('im-path') || '/images/generations',
+        extra_json: val('im-extra'), response_path: val('im-resp')
+      },
+      video: {
+        enabled: chk('vd-enabled'), provider: val('vd-provider') || 'custom', base_url: val('vd-base'), model: val('vd-model'),
+        api_key: val('vd-key'), access_key: val('vd-ak'), secret_key: val('vd-sk'), group_id: val('vd-group'),
+        duration: Number(val('vd-duration')) || 5, ratio: val('vd-ratio') || '9:16',
+        endpoint: val('vd-endpoint'), poll_endpoint: val('vd-poll'), request_template: val('vd-tpl'),
+        task_id_path: val('vd-tidpath') || 'id', status_path: val('vd-statuspath') || 'status',
+        success_values: val('vd-success') || 'succeeded,success,completed,done', video_url_path: val('vd-urlpath') || 'video_url',
+        headers_json: val('vd-headers'), extra_json: val('vd-extra'), timeout: Number(val('vd-timeout')) || 600
+      }
+    },
+    tts: {
+      enabled: chk('tts-enabled'), base_url: val('tts-base'), model: val('tts-model') || 'tts-1', voice: val('tts-voice') || 'alloy',
+      api_key: val('tts-key'), speed: Number(val('tts-speed')) || 1
     },
     schedule: { daily_time: val('set-daily-time') || '06:30', poll_minutes: Number(val('set-poll')) || 30 },
     desktop: { autostart: chk('set-autostart'), close_to_tray: chk('set-tray') },

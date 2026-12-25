@@ -30,6 +30,32 @@ def _check_daily(cfg: dict) -> None:
     pipeline.start(day=day, force=False, trigger="auto")
 
 
+def _check_metrics(cfg: dict) -> None:
+    """到点自动用麦田只读采集一次账号数据（需已初始化 + Node 就绪）。"""
+    sc = cfg.get("schedule", {}) or {}
+    if not sc.get("metrics_auto", True):
+        return
+    t = sc.get("metrics_time", "07:00")
+    now = datetime.now()
+    day = now.strftime("%Y-%m-%d")
+    if now.strftime("%H:%M") < t:
+        return
+    if db.kv_get("maitian_auto_day") == day:
+        return
+    from . import maitian
+
+    if maitian.job_state().get("running"):
+        return
+    try:
+        st = maitian.status(cfg)
+    except Exception:
+        return
+    if not st.get("ready"):
+        return
+    db.kv_set("maitian_auto_day", day)
+    maitian.collect_async(cfg, trigger="auto")
+
+
 def _check_update(cfg: dict) -> None:
     u = cfg.get("update", {}) or {}
     if not u.get("auto", True):
@@ -55,6 +81,7 @@ def loop() -> None:
         try:
             cfg = cfgmod.load_config()
             _check_daily(cfg)
+            _check_metrics(cfg)
             _check_update(cfg)
         except Exception:
             pass

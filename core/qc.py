@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from . import config as cfgmod
-from . import db, paths
+from . import db, engines, paths
 
 CHECK_NAMES = [
     ("ai_label", "AI 标识"),
@@ -179,7 +179,10 @@ def _check_spec(cont: dict) -> tuple[bool, str]:
         return False, f"分辨率 {cont.get('width')}x{cont.get('height')} 不是 1080x1920"
     if int(cont.get("size_kb") or 0) < 20:
         return False, "成片文件过小"
-    return True, f"3 平台文案齐全；1080×1920 / {dur:.0f}s"
+    info = engines.probe(str(v))
+    if not info.get("has_audio"):
+        return False, "成片无音轨（必须有配乐或旁白）"
+    return True, f"3 平台文案齐全；1080×1920 / {dur:.0f}s / 含音轨"
 
 
 def check(cont: dict) -> dict:

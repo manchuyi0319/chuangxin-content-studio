@@ -27,6 +27,7 @@ def summary() -> dict:
     has_metrics = (totals.get("plays") or 0) > 0 or (totals.get("leads") or 0) > 0
     week_start = (datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d")
     week_pub = db.one("SELECT COUNT(*) n FROM contents WHERE day>=? AND status='published'", (week_start,))["n"]
+    due = backfill_due()
     return {
         "today": t,
         "today_ready": ready,
@@ -42,7 +43,45 @@ def summary() -> dict:
         "today_plays": today.get("plays", 0),
         "today_leads": today.get("leads", 0),
         "has_data": has_metrics,
+        "backfill_count": len(due),
+        "backfill_due": due[:5],
+        "sources": sources(),
     }
+
+
+def sources() -> dict:
+    """指标数据来源分布：CSV / 麦田账号作品 / 麦田已发作品。"""
+    rows = db.q("SELECT COALESCE(source,'csv') src, COUNT(*) n, MAX(collected_at) last FROM metrics GROUP BY COALESCE(source,'csv')")
+    out = {"csv": 0, "maitian_account": 0, "maitian_episode": 0, "last_maitian": "", "last_csv": "", "total": 0}
+    for r in rows:
+        k = r["src"] if r["src"] in out else "csv"
+        out[k] = out.get(k, 0) + int(r["n"] or 0)
+        out["total"] += int(r["n"] or 0)
+        if str(r["src"]).startswith("maitian") and (r["last"] or "") > out["last_maitian"]:
+            out["last_maitian"] = r["last"] or ""
+        if r["src"] == "csv" and (r["last"] or "") > out["last_csv"]:
+            out["last_csv"] = r["last"] or ""
+    return out
+
+
+def backfill_due(hours: int = 24, limit: int = 20) -> list[dict]:
+    """发布超过 N 小时但还没有任何回流数据的内容（提醒去采集/导入）。"""
+    cutoff = (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+    rows = db.q(
+        """SELECT c.id, c.day, c.title, c.published_at FROM contents c
+           WHERE c.status='published' AND c.published_at<>'' AND c.published_at<=?
+             AND NOT EXISTS (SELECT 1 FROM metrics m WHERE m.content_id=c.id AND m.content_id>0)
+           ORDER BY c.published_at ASC LIMIT ?""",
+        (cutoff, limit),
+    )
+    now = datetime.now()
+    for r in rows:
+        try:
+            dt = datetime.strptime(str(r["published_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            r["hours"] = int((now - dt).total_seconds() // 3600)
+        except Exception:
+            r["hours"] = 0
+    return rows
 
 
 def content_rows(limit: int = 30) -> list[dict]:
@@ -107,9 +146,15 @@ def write_template() -> str:
 
 
 def collect_maitian(cfg: dict) -> dict:
-    res = engines.maitian_run_metrics(cfg)
+    """把麦田已采集的数据导入本应用看板（只读，不联网）。"""
+    from . import maitian
+
+    res = maitian.import_metrics(cfg)
     if res.get("ok"):
-        res["note"] = "麦田已执行 metrics（只读采集）。采集结果可在麦田报告中查看；如需进入本应用数据看板，请导出 CSV 后导入。"
+        res["note"] = (
+            f"已从麦田同步 {res.get('total', 0)} 行（账号作品 {res.get('account_rows', 0)} / 已发作品 {res.get('episode_rows', 0)}），"
+            f"其中 {res.get('matched', 0)} 条匹配到本应用内容"
+        )
     return res
 
 
@@ -130,6 +175,7 @@ def weekly() -> dict:
         (start, end),
     )
     pf_names = {k: v["short"] for k, v in cfgmod.PLATFORMS.items()}
+    pf_names.update({"bilibili": "B站", "xhs": "小红书", "channels": "视频号"})
     for r in rows:
         r["platform"] = pf_names.get(r.get("platform", ""), r.get("platform") or "-")
         r["title"] = r.get("title") or "未关联内容"
